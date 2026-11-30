@@ -362,6 +362,24 @@
     <symbol id="wsi-ui-check" viewBox="0 0 24 24">
       <path d="M5.5 12.5l4.2 4.2 8.8-9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     </symbol>
+    <symbol id="wsi-ui-file-plus" viewBox="0 0 24 24">
+      <path d="M7.2 3.8h6.4l4.2 4.2v11.4a1.6 1.6 0 0 1-1.6 1.6H7.2a1.6 1.6 0 0 1-1.6-1.6V5.4a1.6 1.6 0 0 1 1.6-1.6z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>
+      <path d="M13.6 3.8v4.2h4.2" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>
+      <path d="M12 11.4v5.2M9.4 14h5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="wsi-ui-folder-plus" viewBox="0 0 24 24">
+      <path d="M3.5 6.8A2 2 0 0 1 5.5 4.8h4.2l1.8 2h7a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V6.8z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>
+      <path d="M12 10.6v5M9.5 13.1h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="wsi-ui-move" viewBox="0 0 24 24">
+      <path d="M3.5 7.2A2 2 0 0 1 5.5 5.2h4l1.7 1.8h7.3a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7.2z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>
+      <path d="M9 13.2h6M12.6 10.6l2.6 2.6-2.6 2.6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="wsi-ui-trash" viewBox="0 0 24 24">
+      <path d="M4.8 7h14.4M9.5 7V5.2A1.4 1.4 0 0 1 10.9 3.8h2.2a1.4 1.4 0 0 1 1.4 1.4V7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M6.8 7l.9 12a1.8 1.8 0 0 0 1.8 1.7h5a1.8 1.8 0 0 0 1.8-1.7l.9-12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>
+      <path d="M10.2 11.2v5.2M13.8 11.2v5.2" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
+    </symbol>
   `;
 
   function ensureSprite() {

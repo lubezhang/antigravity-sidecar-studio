@@ -33,6 +33,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 
 import { DevReloader, shouldEnableDevReload } from './lib/dev-reload.mjs';
+import {
+  createWorkspaceEntry,
+  deleteWorkspaceEntry,
+  moveWorkspaceEntry,
+  renameWorkspaceEntry,
+} from './lib/file-ops.mjs';
 import { OfficeConverter } from './lib/office-converter.mjs';
 import {
   CONV_ID_RE,
@@ -1066,6 +1072,88 @@ export function createStudioServer({
     'POST'
   );
 
+  // POST /api/file/create
+  app.api(
+    '/api/file/create',
+    (data) => {
+      try {
+        assertWorkspaceGen(data);
+        const res = createWorkspaceEntry(security, {
+          parentDir: data?.parentDir,
+          name: data?.name,
+          kind: data?.kind || 'file',
+          content: data?.content,
+          appDataDir,
+          convId: effectiveConvId(),
+        });
+        return jsonResponse(ResponseClass, { success: true, ...res }, 201);
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'POST'
+  );
+
+  // POST /api/file/rename
+  app.api(
+    '/api/file/rename',
+    (data) => {
+      try {
+        assertWorkspaceGen(data);
+        const res = renameWorkspaceEntry(security, {
+          path: data?.path,
+          newName: data?.newName,
+          appDataDir,
+          convId: effectiveConvId(),
+        });
+        return jsonResponse(ResponseClass, { success: true, ...res });
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'POST'
+  );
+
+  // POST /api/file/delete
+  app.api(
+    '/api/file/delete',
+    (data) => {
+      try {
+        assertWorkspaceGen(data);
+        const res = deleteWorkspaceEntry(security, {
+          path: data?.path,
+          recursive: data?.recursive === true,
+          appDataDir,
+          convId: effectiveConvId(),
+        });
+        return jsonResponse(ResponseClass, { success: true, ...res });
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'POST'
+  );
+
+  // POST /api/file/move
+  app.api(
+    '/api/file/move',
+    (data) => {
+      try {
+        assertWorkspaceGen(data);
+        const res = moveWorkspaceEntry(security, {
+          sourcePath: data?.sourcePath,
+          targetDir: data?.targetDir,
+          appDataDir,
+          convId: effectiveConvId(),
+        });
+        return jsonResponse(ResponseClass, { success: true, ...res });
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'POST'
+  );
+
   const handleDocConvert = async (data) => {
     try {
       assertWorkspaceGen(data);
@@ -2052,6 +2140,154 @@ async function runSelfTests() {
     assert.equal(rGitTreeAfter.status, 200);
     const afterItems = (await rGitTreeAfter.json()).items;
     assert.equal(afterItems.find((i) => i.name === 'debug.log')?.gitIgnored, false);
+
+    // 5c. 文件管理操作：创建文件/文件夹、重命名、移动、删除及安全边界校验
+    {
+      const postFileOp = (route, body, auth = true) =>
+        fetch(`${base}${route}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(auth ? { 'X-Sidecar-Token': token } : {}),
+          },
+          body: JSON.stringify(body),
+        });
+
+      // 未携带 token 的写操作必须返回 401
+      const rNoAuthCreate = await postFileOp('/api/file/create', { parentDir: wsDir, name: 'unauth.txt', kind: 'file' }, false);
+      assert.equal(rNoAuthCreate.status, 401);
+
+    // 创建多级嵌套文件
+    const rCreateFile = await postFileOp('/api/file/create', {
+      parentDir: wsDir,
+      name: 'ops-box/sub/Note.md',
+      kind: 'file',
+      content: '# Initial Note\n',
+    });
+    assert.equal(rCreateFile.status, 201);
+    const createdFileJson = await rCreateFile.json();
+    assert.equal(createdFileJson.success, true);
+    assert.equal(createdFileJson.item.name, 'Note.md');
+    assert.equal(createdFileJson.item.relPath, 'ops-box/sub/Note.md');
+    assert.equal(readFileSync(createdFileJson.item.path, 'utf8'), '# Initial Note\n');
+
+    // 同名创建应返回 409
+    const rCreateDup = await postFileOp('/api/file/create', {
+      parentDir: wsDir,
+      name: 'ops-box/sub/Note.md',
+      kind: 'file',
+    });
+    assert.equal(rCreateDup.status, 409);
+
+    // 非法路径段应返回 400；写入 brain 目录应返回 403
+    const rCreateBad = await postFileOp('/api/file/create', {
+      parentDir: wsDir,
+      name: '../escape.txt',
+      kind: 'file',
+    });
+    assert.equal(rCreateBad.status, 400);
+    const rCreateBrain = await postFileOp('/api/file/create', {
+      parentDir: join(appDataDir, 'brain', convId),
+      name: 'denied.txt',
+      kind: 'file',
+    });
+    assert.equal(rCreateBrain.status, 403);
+
+    // 创建目标文件夹
+    const rCreateDir = await postFileOp('/api/file/create', {
+      parentDir: wsDir,
+      name: 'ops-dest',
+      kind: 'dir',
+    });
+    assert.equal(rCreateDir.status, 201);
+    const createdDirJson = await rCreateDir.json();
+    assert.equal(createdDirJson.item.isDir, true);
+
+    // 纯大小写重命名（Note.md -> note.md）及正常重命名
+    const rRenameCase = await postFileOp('/api/file/rename', {
+      path: createdFileJson.item.path,
+      newName: 'note.md',
+    });
+    assert.equal(rRenameCase.status, 200);
+    const renamedCaseJson = await rRenameCase.json();
+    assert.equal(renamedCaseJson.item.name, 'note.md');
+
+    const rRenameFile = await postFileOp('/api/file/rename', {
+      path: renamedCaseJson.newPath,
+      newName: 'renamed.md',
+    });
+    assert.equal(rRenameFile.status, 200);
+    const renamedJson = await rRenameFile.json();
+    assert.equal(renamedJson.item.name, 'renamed.md');
+    assert.equal(existsSync(renamedJson.newPath), true);
+
+    // 禁止重命名工作区根目录本身
+    const rRenameRoot = await postFileOp('/api/file/rename', {
+      path: wsDir,
+      newName: 'hacked-root',
+    });
+    assert.equal(rRenameRoot.status, 403);
+
+    // 移动文件到 ops-dest
+    const rMoveFile = await postFileOp('/api/file/move', {
+      sourcePath: renamedJson.newPath,
+      targetDir: createdDirJson.item.path,
+    });
+    assert.equal(rMoveFile.status, 200);
+    const movedFileJson = await rMoveFile.json();
+    assert.equal(movedFileJson.item.relPath, 'ops-dest/renamed.md');
+    assert.equal(existsSync(renamedJson.newPath), false);
+    assert.equal(existsSync(movedFileJson.newPath), true);
+
+    // 禁止将文件夹移动到自身子目录内
+    const opsBoxPath = join(wsDir, 'ops-box');
+    const opsSubPath = join(opsBoxPath, 'sub');
+    const rMoveSelf = await postFileOp('/api/file/move', {
+      sourcePath: opsBoxPath,
+      targetDir: opsSubPath,
+    });
+    assert.equal(rMoveSelf.status, 400);
+
+    // 禁止移动到工作区外
+    const rMoveOutside = await postFileOp('/api/file/move', {
+      sourcePath: movedFileJson.newPath,
+      targetDir: tmpRoot,
+    });
+    assert.equal(rMoveOutside.status, 403);
+
+    // 删除文件
+    const rDeleteFile = await postFileOp('/api/file/delete', {
+      path: movedFileJson.newPath,
+    });
+    assert.equal(rDeleteFile.status, 200);
+    assert.equal(existsSync(movedFileJson.newPath), false);
+
+    // 删除非空目录不传 recursive 应返回 400；传 recursive=true 成功删除
+    const rDeleteNonEmpty = await postFileOp('/api/file/delete', {
+      path: opsBoxPath,
+      recursive: false,
+    });
+    assert.equal(rDeleteNonEmpty.status, 400);
+    const rDeleteRecursive = await postFileOp('/api/file/delete', {
+      path: opsBoxPath,
+      recursive: true,
+    });
+    assert.equal(rDeleteRecursive.status, 200);
+    assert.equal(existsSync(opsBoxPath), false);
+
+    // 禁止删除工作区根目录本身
+    const rDeleteRoot = await postFileOp('/api/file/delete', {
+      path: wsDir,
+      recursive: true,
+    });
+    assert.equal(rDeleteRoot.status, 403);
+
+    // 清理空目标目录 ops-dest
+    const rDeleteEmptyDir = await postFileOp('/api/file/delete', {
+      path: createdDirJson.item.path,
+    });
+    assert.equal(rDeleteEmptyDir.status, 200);
+    }
 
     // 6. Raw file & path traversal rejection
     const rRawOk = await fetch(`${base}/api/file/raw?path=${encodeURIComponent(sampleMd)}`);
@@ -3618,6 +3854,7 @@ if (isMain) {
     const watchTargets = [
       __filename,
       join(__dirname, 'lib', 'dev-reload.mjs'),
+      join(__dirname, 'lib', 'file-ops.mjs'),
       join(__dirname, 'lib', 'gitignore.mjs'),
       join(__dirname, 'lib', 'security.mjs'),
       join(__dirname, 'lib', 'static-registry.mjs'),

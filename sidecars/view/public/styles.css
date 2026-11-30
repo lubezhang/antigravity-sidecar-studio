@@ -890,6 +890,57 @@ input::placeholder, textarea::placeholder {
   opacity: 0.78;
 }
 
+.ws-tree-row.is-dragging {
+  opacity: 0.42;
+}
+
+.ws-tree-row.is-drop-target {
+  background: var(--ws-primary-soft);
+  outline: 1.5px dashed var(--ws-primary);
+  outline-offset: -1px;
+}
+
+.ws-tree-list.is-drop-root {
+  outline: 1.5px dashed var(--ws-primary);
+  outline-offset: -3px;
+  background: color-mix(in srgb, var(--ws-primary) 6%, transparent);
+}
+
+.ws-tree-row.is-renaming {
+  background: transparent;
+  cursor: default;
+}
+
+.ws-tree-row.is-renaming:hover {
+  background: transparent;
+}
+
+.ws-tree-row.is-renaming .ws-tree-row-actions,
+.ws-tree-row.is-renaming .ws-tree-sub {
+  display: none !important;
+}
+
+.ws-tree-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  border: 1.5px solid var(--ws-primary);
+  border-radius: 5px;
+  background: var(--ws-bg);
+  color: var(--ws-fg);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 20px;
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ws-primary) 20%, transparent);
+}
+
+.ws-tree-rename-input.is-error {
+  border-color: var(--ws-danger, #ef4444);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ws-danger, #ef4444) 24%, transparent);
+}
+
 .ws-tree-arrow {
   width: 12px;
   text-align: center;
@@ -2461,6 +2512,14 @@ button.ws-md-empty:focus-visible {
   background: var(--ws-primary-soft);
 }
 
+.ws-context-menu button.is-danger {
+  color: var(--ws-danger, #ef4444);
+}
+
+.ws-context-menu button.is-danger:hover {
+  background: color-mix(in srgb, var(--ws-danger, #ef4444) 14%, transparent);
+}
+
 .ws-context-menu button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
@@ -2562,19 +2621,98 @@ button.ws-md-empty:focus-visible {
   font-weight: 500;
 }
 
-.ws-modal-body textarea {
+.ws-modal-body textarea,
+.ws-modal-body input[type="text"] {
   width: 100%;
   border: 1px solid var(--ws-border);
   border-radius: 6px;
   background: var(--ws-bg);
+  color: var(--ws-fg);
   padding: 7px 9px;
   font-size: 12.5px;
-  resize: vertical;
   outline: none;
 }
 
-.ws-modal-body textarea:focus {
+.ws-modal-body textarea {
+  resize: vertical;
+}
+
+.ws-modal-body textarea:focus,
+.ws-modal-body input[type="text"]:focus {
   border-color: var(--ws-primary);
+}
+
+.ws-fileop-modal {
+  max-width: 440px;
+}
+
+.ws-fileop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ws-fileop-hint {
+  font-size: 11px;
+  color: var(--ws-muted);
+}
+
+.ws-fileop-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ws-fileop-dir-list {
+  max-height: 150px;
+  overflow-y: auto;
+  border: 1px solid var(--ws-border);
+  border-radius: 6px;
+  background: var(--ws-bg);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ws-fileop-dir-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--ws-fg);
+  text-align: left;
+  padding: 5px 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-family: var(--ws-font-mono);
+  cursor: pointer;
+}
+
+.ws-fileop-dir-item:hover,
+.ws-fileop-dir-item.is-selected {
+  background: var(--ws-primary-soft);
+}
+
+.ws-fileop-warn {
+  padding: 9px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--ws-danger, #ef4444) 40%, transparent);
+  background: color-mix(in srgb, var(--ws-danger, #ef4444) 10%, transparent);
+  color: var(--ws-fg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ws-fileop-error {
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--ws-danger, #ef4444) 48%, transparent);
+  background: color-mix(in srgb, var(--ws-danger, #ef4444) 12%, transparent);
+  color: var(--ws-danger, #f87171);
+  font-size: 11.5px;
 }
 
 .ws-modal-footer {
@@ -2599,6 +2737,24 @@ button.ws-md-empty:focus-visible {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+}
+
+.ws-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: var(--ws-danger, #dc2626);
+  color: #fff;
+  border-radius: 8px;
+  padding: 6px 13px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ws-btn-danger:hover {
+  filter: brightness(1.08);
 }
 
 .ws-btn-secondary {

@@ -172,6 +172,12 @@
             <input id="treeSearchInput" type="search" placeholder="搜索文件名或路径..." autocomplete="off" spellcheck="false">
             <button id="treeSearchClearBtn" class="ws-clear-x is-hidden" type="button" title="清空搜索">&times;</button>
           </div>
+          <button id="newFileBtn" class="ws-icon-btn ws-btn-sm" type="button" title="新建文件">
+            <span data-ws-icon="ui-file-plus" data-size="14"></span>
+          </button>
+          <button id="newFolderBtn" class="ws-icon-btn ws-btn-sm" type="button" title="新建文件夹">
+            <span data-ws-icon="ui-folder-plus" data-size="14"></span>
+          </button>
           <button id="toggleIgnoredBtn" class="ws-icon-btn ws-btn-sm" type="button" title="显示/隐藏忽略目录 (.git, node_modules 等)">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
               <path d="M1.5 8s2.3-4.2 6.5-4.2S14.5 8 14.5 8s-2.3 4.2-6.5 4.2S1.5 8 1.5 8z"/>
@@ -272,12 +278,19 @@
 
     <!-- File Tree Context Menu -->
     <div id="treeContextMenu" class="ws-context-menu is-hidden" role="menu">
-      <button type="button" data-action="preview"><span data-ws-icon="ui-eye" data-size="14"></span><span>在预览区打开</span></button>
-      <button type="button" data-action="native"><span data-ws-icon="ui-external" data-size="14"></span><span>在 Antigravity 原生标签打开</span></button>
-      <hr>
-      <button type="button" data-action="copy-rel"><span data-ws-icon="ui-copy" data-size="14"></span><span>复制相对路径</span></button>
-      <button type="button" data-action="copy-abs"><span data-ws-icon="ui-copy" data-size="14"></span><span>复制绝对路径</span></button>
-      <button type="button" data-action="send-path"><span data-ws-icon="ui-quote" data-size="14"></span><span>发送文件路径给 AI</span></button>
+      <button type="button" data-action="preview" data-scope="file"><span data-ws-icon="ui-eye" data-size="14"></span><span>在预览区打开</span></button>
+      <button type="button" data-action="native" data-scope="file"><span data-ws-icon="ui-external" data-size="14"></span><span>在 Antigravity 原生标签打开</span></button>
+      <hr data-scope="file">
+      <button type="button" data-action="new-file" data-scope="dir,root"><span data-ws-icon="ui-file-plus" data-size="14"></span><span>新建文件...</span></button>
+      <button type="button" data-action="new-folder" data-scope="dir,root"><span data-ws-icon="ui-folder-plus" data-size="14"></span><span>新建文件夹...</span></button>
+      <hr data-scope="dir">
+      <button type="button" data-action="rename" data-scope="file,dir"><span data-ws-icon="ui-edit" data-size="14"></span><span>重命名</span></button>
+      <button type="button" data-action="move" data-scope="file,dir"><span data-ws-icon="ui-move" data-size="14"></span><span>移动到...</span></button>
+      <button type="button" class="is-danger" data-action="delete" data-scope="file,dir"><span data-ws-icon="ui-trash" data-size="14"></span><span>删除...</span></button>
+      <hr data-scope="file,dir">
+      <button type="button" data-action="copy-rel" data-scope="file,dir"><span data-ws-icon="ui-copy" data-size="14"></span><span>复制相对路径</span></button>
+      <button type="button" data-action="copy-abs" data-scope="file,dir"><span data-ws-icon="ui-copy" data-size="14"></span><span>复制绝对路径</span></button>
+      <button type="button" data-action="send-path" data-scope="file,dir"><span data-ws-icon="ui-quote" data-size="14"></span><span>发送文件路径给 AI</span></button>
     </div>
 
     <!-- 标签栏右键快捷菜单 -->
@@ -293,6 +306,34 @@
     <!-- Floating Selection Quote Button -->
     <div id="quoteFab" class="ws-quote-fab is-hidden">
       <button id="quoteFabBtn" type="button"><span data-ws-icon="ui-quote" data-size="13"></span><span>引用发给 AI</span></button>
+    </div>
+
+    <!-- File Management Modal (Create / Rename / Move / Delete) -->
+    <div id="fileOpModal" class="ws-modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="fileOpModalTitle">
+      <div class="ws-modal ws-fileop-modal">
+        <div class="ws-modal-header">
+          <h4 id="fileOpModalTitle"><span id="fileOpModalIcon" data-ws-icon="ui-file-plus" data-size="15"></span><span id="fileOpModalTitleText">文件操作</span></h4>
+          <button id="fileOpModalClose" class="ws-icon-btn ws-btn-sm" type="button" aria-label="关闭">&times;</button>
+        </div>
+        <div class="ws-modal-body">
+          <div id="fileOpContext" class="ws-quote-meta"></div>
+          <div id="fileOpInputWrap" class="ws-fileop-field">
+            <label id="fileOpInputLabel" class="ws-field-label" for="fileOpInput">名称</label>
+            <input id="fileOpInput" type="text" autocomplete="off" spellcheck="false" placeholder="">
+            <div id="fileOpInputHint" class="ws-fileop-hint is-hidden"></div>
+          </div>
+          <div id="fileOpMovePicker" class="ws-fileop-picker is-hidden">
+            <div class="ws-field-label">快捷选择目标目录</div>
+            <div id="fileOpDirList" class="ws-fileop-dir-list"></div>
+          </div>
+          <div id="fileOpDeleteWarn" class="ws-fileop-warn is-hidden"></div>
+          <div id="fileOpError" class="ws-fileop-error is-hidden" role="alert"></div>
+        </div>
+        <div class="ws-modal-footer">
+          <button id="fileOpCancelBtn" class="ws-btn-secondary" type="button">取消</button>
+          <button id="fileOpSubmitBtn" class="ws-btn-primary" type="button">确定</button>
+        </div>
+      </div>
     </div>
 
     <!-- Inline Quote Composer Modal -->
