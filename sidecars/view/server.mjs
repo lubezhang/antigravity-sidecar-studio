@@ -38,6 +38,7 @@ import {
   deleteWorkspaceEntry,
   moveWorkspaceEntry,
   renameWorkspaceEntry,
+  revealWorkspaceEntry,
 } from './lib/file-ops.mjs';
 import { OfficeConverter } from './lib/office-converter.mjs';
 import {
@@ -221,6 +222,7 @@ export function createStudioServer({
   devReload = false,
   devReloadDebounceMs = 120,
   onDevBackendChange,
+  revealLauncher = null,
 } = {}) {
   const app = new SidecarApp();
   const security = new SecurityManager();
@@ -1154,6 +1156,26 @@ export function createStudioServer({
     'POST'
   );
 
+  // POST /api/file/reveal
+  app.api(
+    '/api/file/reveal',
+    (data) => {
+      try {
+        assertWorkspaceGen(data);
+        const res = revealWorkspaceEntry(security, {
+          path: data?.path,
+          appDataDir,
+          convId: effectiveConvId(),
+          revealLauncher,
+        });
+        return jsonResponse(ResponseClass, { success: true, ...res });
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'POST'
+  );
+
   const handleDocConvert = async (data) => {
     try {
       assertWorkspaceGen(data);
@@ -1525,12 +1547,16 @@ async function runSelfTests() {
   process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN = token;
   process.env.ANTIGRAVITY_CONVERSATION_ID = convId;
 
+  let revealedCalls = [];
   const studio = createStudioServer({
     SidecarApp,
     Response: ResponseClass,
     appDataDir,
     cacheDir,
     studioDir: __dirname,
+    revealLauncher: (info) => {
+      revealedCalls.push(info);
+    },
   });
 
   assert.equal(
@@ -2287,6 +2313,20 @@ async function runSelfTests() {
       path: createdDirJson.item.path,
     });
     assert.equal(rDeleteEmptyDir.status, 200);
+
+    // 在系统文件管理器（Finder）中显示文件及安全边界校验
+    const rRevealNoAuth = await postFileOp('/api/file/reveal', { path: sampleMd }, false);
+    assert.equal(rRevealNoAuth.status, 401);
+    const rRevealOutside = await postFileOp('/api/file/reveal', { path: tmpRoot });
+    assert.equal(rRevealOutside.status, 403);
+    const rRevealMissing = await postFileOp('/api/file/reveal', { path: join(wsDir, 'not-exist-file.md') });
+    assert.equal(rRevealMissing.status, 404);
+    revealedCalls = [];
+    const rRevealOk = await postFileOp('/api/file/reveal', { path: sampleMd });
+    assert.equal(rRevealOk.status, 200);
+    assert.equal(revealedCalls.length, 1);
+    assert.equal(revealedCalls[0].path, realpathSync(sampleMd));
+    assert.equal(revealedCalls[0].isDir, false);
     }
 
     // 6. Raw file & path traversal rejection

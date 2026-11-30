@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import {
   closeSync,
   cpSync,
@@ -433,5 +434,54 @@ export function moveWorkspaceEntry(
     newPath: destPath,
     targetDir,
     item: buildTreeItem(rootPath, destPath),
+  };
+}
+
+/**
+ * 在系统文件管理器（macOS Finder / Windows Explorer / Linux 文件管理器）中显示并选中目标文件或文件夹
+ */
+export function revealWorkspaceEntry(
+  security,
+  { path: rawPath, appDataDir = '', convId = '', revealLauncher = null }
+) {
+  const targetPath = security.assertAllowedPath(rawPath || '', {
+    appDataDir,
+    convId,
+    mustExist: true,
+    allowBrain: true,
+  });
+  const isDir = statSync(targetPath).isDirectory();
+
+  if (typeof revealLauncher === 'function') {
+    revealLauncher({ path: targetPath, isDir, platform: process.platform });
+    return { path: targetPath, isDir, platform: process.platform };
+  }
+
+  let cmd;
+  let args;
+  if (process.platform === 'darwin') {
+    cmd = 'open';
+    args = ['-R', targetPath];
+  } else if (process.platform === 'win32') {
+    cmd = 'explorer.exe';
+    args = [`/select,${targetPath}`];
+  } else {
+    cmd = 'xdg-open';
+    args = [isDir ? targetPath : dirname(targetPath)];
+  }
+
+  const child = spawn(cmd, args, {
+    detached: true,
+    stdio: 'ignore',
+    shell: false,
+    windowsHide: true,
+  });
+  child.on('error', () => {});
+  child.unref();
+
+  return {
+    path: targetPath,
+    isDir,
+    platform: process.platform,
   };
 }

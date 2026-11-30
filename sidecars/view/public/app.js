@@ -795,10 +795,10 @@
       row.appendChild(sub);
     }
 
-    if (!item.isDir) {
-      const actions = document.createElement('div');
-      actions.className = 'ws-tree-row-actions';
+    const actions = document.createElement('div');
+    actions.className = 'ws-tree-row-actions';
 
+    if (!item.isDir) {
       const btnNative = document.createElement('button');
       btnNative.type = 'button';
       btnNative.className = 'ws-tree-mini-btn';
@@ -808,20 +808,21 @@
         e.stopPropagation();
         openInNativeTab(item);
       });
-
-      const btnSend = document.createElement('button');
-      btnSend.type = 'button';
-      btnSend.className = 'ws-tree-mini-btn';
-      btnSend.textContent = '引用';
-      btnSend.title = '发送文件路径给 AI';
-      btnSend.addEventListener('click', (e) => {
-        e.stopPropagation();
-        sendFilePathToAgent(item);
-      });
-
-      actions.append(btnNative, btnSend);
-      row.appendChild(actions);
+      actions.appendChild(btnNative);
     }
+
+    const btnRef = document.createElement('button');
+    btnRef.type = 'button';
+    btnRef.className = 'ws-tree-mini-btn';
+    btnRef.textContent = '引用';
+    btnRef.title = '加入暂存篮并复制 @相对路径（可在输入框粘贴或右上角合并发送）';
+    btnRef.addEventListener('click', (e) => {
+      e.stopPropagation();
+      addFileToInputReference(item);
+    });
+
+    actions.appendChild(btnRef);
+    row.appendChild(actions);
 
     row.addEventListener('click', async () => {
       if (row.classList.contains('is-renaming')) return;
@@ -863,9 +864,19 @@
         state.draggedItem = item;
         row.classList.add('is-dragging');
         if (e.dataTransfer) {
-          e.dataTransfer.effectAllowed = 'move';
+          // copyMove 同时支持侧边栏内部移动（move）与拖到宿主对话输入框引用（copy/link）
+          e.dataTransfer.effectAllowed = 'copyMove';
+          const fileUri = toLocalFileUri(item);
+          const relLabel = item.relPath || item.name || item.path;
           try {
-            e.dataTransfer.setData('text/plain', item.path);
+            if (fileUri) {
+              e.dataTransfer.setData('text/uri-list', fileUri);
+              e.dataTransfer.setData('application/vnd.code.uri-list', fileUri);
+            }
+            if (item.path) {
+              e.dataTransfer.setData('codefiles', JSON.stringify([item.path]));
+            }
+            e.dataTransfer.setData('text/plain', `@${relLabel}`);
           } catch {}
         }
       });
@@ -1133,6 +1144,8 @@
       await openFilePreview(item);
     } else if (act === 'native') {
       openInNativeTab(item);
+    } else if (act === 'reveal') {
+      await revealInSystemFileManager(item);
     } else if (act === 'new-file') {
       openFileOpModal({ mode: 'create-file', parentDir: item.path });
     } else if (act === 'new-folder') {
@@ -1147,6 +1160,8 @@
       await copyText(item.relPath || item.name, '已复制相对路径');
     } else if (act === 'copy-abs') {
       await copyText(item.path, '已复制绝对路径');
+    } else if (act === 'ref-input') {
+      await addFileToInputReference(item);
     } else if (act === 'send-path') {
       await sendFilePathToAgent(item);
     }
@@ -1786,6 +1801,25 @@
     }
   }
 
+  const IS_MAC_UI = /mac/i.test(navigator.platform || navigator.userAgent || '');
+  const IS_WIN_UI = /win/i.test(navigator.platform || navigator.userAgent || '');
+  const SYSTEM_FM_LABEL = IS_MAC_UI
+    ? '在 Finder 中显示'
+    : IS_WIN_UI
+      ? '在资源管理器中显示'
+      : '在文件管理器中显示';
+  const revealLabelEl = $('treeRevealLabel');
+  if (revealLabelEl) revealLabelEl.textContent = SYSTEM_FM_LABEL;
+
+  async function revealInSystemFileManager(item) {
+    if (!item?.path) return;
+    try {
+      await callFileOpApi('/api/file/reveal', { path: item.path });
+    } catch (err) {
+      showToast(`打开失败：${err?.message || '操作失败'}`, 3000);
+    }
+  }
+
   function openInNativeTab(file) {
     if (!file?.uri) return;
     if (global.sidecar?.ui?.toggleAuxPane) {
@@ -1817,6 +1851,103 @@
       showToast(`发送失败: ${err?.message || String(err)}`);
       return false;
     }
+  }
+
+  function toLocalFileUri(file) {
+    if (file?.uri && /^file:\/\//i.test(file.uri)) return file.uri;
+    const raw = String(file?.path || '').trim();
+    if (!raw) return '';
+    if (/^file:\/\//i.test(raw)) return raw;
+    const normalized = raw.replace(/\\/g, '/');
+    const encoded = normalized
+      .split('/')
+      .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+      .join('/');
+    return encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+  }
+
+  async function addFileToInputReference(file) {
+    if (!file?.path && !file?.uri) return false;
+    const label = file.relPath || file.name || file.path;
+    const atRef = `@${label}`;
+    const uri = toLocalFileUri(file);
+
+    // 1. 复制 @相对路径 到剪贴板，方便直接切回输入框粘贴
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(atRef);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+
+    // 2. 加入右上角「待发批注/引用」暂存篮（同路径自动去重）
+    const targetKey = pathKey(file.path || uri);
+    const existing = state.stagedComments.find(
+      (entry) => entry.kind === 'file-ref' && pathKey(entry.file?.path || entry.file?.uri) === targetKey
+    );
+
+    let stagedAdded = false;
+    let stagedFull = false;
+    if (!existing) {
+      if (state.stagedComments.length >= MAX_STAGED_COMMENTS) {
+        stagedFull = true;
+      } else {
+        const entry = normalizeStagedItem({
+          kind: 'file-ref',
+          file: {
+            ...file,
+            uri,
+            isDir: Boolean(file.isDir),
+          },
+          locationLabel: file.isDir ? '目录引用' : '文件引用',
+          text: file.path && file.path !== label ? `${atRef}\n${file.path}` : atRef,
+          comment: '',
+        });
+        if (entry) {
+          state.stagedComments.push(entry);
+          saveStagedComments();
+          renderStagedCommentsUi();
+          stagedAdded = true;
+        }
+      }
+    }
+
+    const btn = $('stagedCommentsBtn');
+    if (btn && !btn.classList.contains('is-hidden')) {
+      btn.classList.remove('is-pulse');
+      void btn.offsetWidth;
+      btn.classList.add('is-pulse');
+    }
+
+    if (stagedFull) {
+      showToast(
+        copied
+          ? `已复制 ${atRef}（暂存篮已满 ${MAX_STAGED_COMMENTS} 条，请先发送或清理）`
+          : `暂存篮已满 ${MAX_STAGED_COMMENTS} 条，请先发送或清理`,
+        3200
+      );
+      return copied;
+    }
+    if (existing) {
+      showToast(
+        copied
+          ? `已在暂存篮中，已重新复制 ${atRef}`
+          : `该${file.isDir ? '目录' : '文件'}已在右上角暂存篮中`,
+        2400
+      );
+      return true;
+    }
+    if (stagedAdded) {
+      showToast(
+        copied
+          ? `已加入暂存篮并复制 ${atRef}（可粘贴至输入框或右上角合并发送）`
+          : `已加入右上角暂存篮（${state.stagedComments.length} 条）`,
+        2800
+      );
+      return true;
+    }
+    return copied;
   }
 
   async function sendFilePathToAgent(file) {
@@ -2250,7 +2381,7 @@
   });
   $('previewOpenNativeBtn').addEventListener('click', () => openInNativeTab(state.activeFile));
   $('previewSendPathBtn').addEventListener('click', () => {
-    if (state.activeFile) sendFilePathToAgent(state.activeFile);
+    if (state.activeFile) addFileToInputReference(state.activeFile);
   });
 
   // ---------- 在工作区文件树中展开并高亮定位目标文件 ----------
@@ -2454,7 +2585,10 @@
   }
 
   function normalizeStagedItem(raw) {
-    if (!raw || typeof raw !== 'object' || typeof raw.text !== 'string' || !raw.text.trim()) return null;
+    if (!raw || typeof raw !== 'object') return null;
+    const kind = raw.kind === 'file-ref' ? 'file-ref' : 'quote';
+    const rawText = typeof raw.text === 'string' ? raw.text : '';
+    if (kind !== 'file-ref' && !rawText.trim()) return null;
 
     const file = raw.file && typeof raw.file === 'object' ? raw.file : {};
     const asString = (value) => typeof value === 'string' ? value : '';
@@ -2462,8 +2596,10 @@
     const id = asString(raw.id).trim() || global.crypto?.randomUUID?.() ||
       `${createdAt}-${Math.random().toString(36).slice(2)}`;
     const uri = asString(file.uri);
+    const fallbackText = `@${asString(file.relPath) || asString(file.name) || asString(file.path)}`;
     return {
       id,
+      kind,
       createdAt,
       file: {
         name: asString(file.name),
@@ -2471,10 +2607,11 @@
         relPath: asString(file.relPath),
         ext: asString(file.ext),
         category: asString(file.category),
+        isDir: Boolean(file.isDir),
         uri: /^file:\/\//i.test(uri) ? uri : '',
       },
       locationLabel: asString(raw.locationLabel),
-      text: raw.text,
+      text: rawText.trim() ? rawText : fallbackText,
       comment: asString(raw.comment),
     };
   }
@@ -2519,11 +2656,23 @@
   }
 
   function formatStagedCommentsMessage(items, overallNote = '') {
-    const header = `请处理以下 ${items.length} 条文档批注：`;
+    const allFileRefs = items.length > 0 && items.every((item) => item.kind === 'file-ref');
+    const hasFileRefs = items.some((item) => item.kind === 'file-ref');
+    const header = allFileRefs
+      ? `请结合以下 ${items.length} 个引用文件处理：`
+      : hasFileRefs
+        ? `请处理以下 ${items.length} 条文档引用与批注：`
+        : `请处理以下 ${items.length} 条文档批注：`;
     const note = overallNote.trim();
     const noteLine = note ? `\n整体要求：${note}` : '';
     const blocks = items.map((item, idx) => {
       const pathLabel = item.file.relPath || item.file.path || item.file.name || '未知文档';
+      if (item.kind === 'file-ref') {
+        const absHint = item.file.path && item.file.path !== pathLabel ? `（路径：\`${item.file.path}\`）` : '';
+        const comment = item.comment.trim();
+        const commentLine = comment ? `\n- 说明：${comment}` : '';
+        return `### ${idx + 1}. \`@${pathLabel}\`${absHint}${commentLine}`;
+      }
       const loc = item.locationLabel ? ` [${item.locationLabel}]` : '';
       const quoted = item.text.split(/\r?\n/).map((line) => `> ${line}`).join('\n');
       const comment = item.comment.trim() || '请参考此引用片段';
@@ -2597,7 +2746,14 @@
       source.addEventListener('click', () => {
         closeStagedPopover();
         if (state.mode !== 'workbench') switchMode('workbench');
-        openFilePreview({ ...item.file });
+        if (item.file.isDir) {
+          state.expandedDirs.add(item.file.path);
+          expandAncestorsForPath(item.file.path);
+          setTreeCollapsed(false);
+          reloadExpandedDirs();
+        } else {
+          openFilePreview({ ...item.file });
+        }
       });
 
       const remove = document.createElement('button');
@@ -2618,8 +2774,9 @@
       excerpt.textContent = item.text;
       const input = document.createElement('textarea');
       input.className = 'ws-staged-comment-input';
-      input.rows = 2;
+      input.rows = item.kind === 'file-ref' ? 1 : 2;
       input.value = item.comment;
+      input.placeholder = item.kind === 'file-ref' ? '可选：针对此文件/目录的具体说明...' : '修改意见或说明...';
       input.setAttribute('aria-label', `第 ${index + 1} 条批注`);
       input.addEventListener('input', () => {
         item.comment = input.value;

@@ -221,7 +221,7 @@
             </button>
             <button id="previewLocateTreeBtn" class="ws-btn-ghost" type="button" title="在左侧文件树中展开目录并高亮定位当前文件">定位文件</button>
             <button id="previewOpenNativeBtn" class="ws-btn-ghost" type="button" title="在 Antigravity 原生标签页中打开">原生打开</button>
-            <button id="previewSendPathBtn" class="ws-btn-ghost" type="button" title="将此文件路径发送给当前对话">发路径</button>
+            <button id="previewSendPathBtn" class="ws-btn-ghost" type="button" title="加入暂存篮并复制 @相对路径（可在输入框直接粘贴，或右上角合并发送）">引用</button>
           </div>
         </div>
 
@@ -280,6 +280,7 @@
     <div id="treeContextMenu" class="ws-context-menu is-hidden" role="menu">
       <button type="button" data-action="preview" data-scope="file"><span data-ws-icon="ui-eye" data-size="14"></span><span>在预览区打开</span></button>
       <button type="button" data-action="native" data-scope="file"><span data-ws-icon="ui-external" data-size="14"></span><span>在 Antigravity 原生标签打开</span></button>
+      <button type="button" data-action="reveal" data-scope="file,dir,root"><span data-ws-icon="dir-open" data-size="14"></span><span id="treeRevealLabel">在 Finder 中显示</span></button>
       <hr data-scope="file">
       <button type="button" data-action="new-file" data-scope="dir,root"><span data-ws-icon="ui-file-plus" data-size="14"></span><span>新建文件...</span></button>
       <button type="button" data-action="new-folder" data-scope="dir,root"><span data-ws-icon="ui-folder-plus" data-size="14"></span><span>新建文件夹...</span></button>
@@ -290,7 +291,8 @@
       <hr data-scope="file,dir">
       <button type="button" data-action="copy-rel" data-scope="file,dir"><span data-ws-icon="ui-copy" data-size="14"></span><span>复制相对路径</span></button>
       <button type="button" data-action="copy-abs" data-scope="file,dir"><span data-ws-icon="ui-copy" data-size="14"></span><span>复制绝对路径</span></button>
-      <button type="button" data-action="send-path" data-scope="file,dir"><span data-ws-icon="ui-quote" data-size="14"></span><span>发送文件路径给 AI</span></button>
+      <button type="button" data-action="ref-input" data-scope="file,dir"><span data-ws-icon="ui-quote" data-size="14"></span><span>加入引用篮并复制 @路径</span></button>
+      <button type="button" data-action="send-path" data-scope="file,dir"><span data-ws-icon="ui-send" data-size="14"></span><span>立即发送路径给 AI</span></button>
     </div>
 
     <!-- 标签栏右键快捷菜单 -->
