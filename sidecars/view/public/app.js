@@ -107,6 +107,9 @@
     tabContextTarget: null,
     openTabsFilterQuery: '',
     bootId: '',
+    devReload: false,
+    devEventSource: null,
+    devReconnectTimer: null,
     backendVendorReady: true,
     missingVendorAssets: [],
     vendorBannerDismissed: false,
@@ -155,9 +158,9 @@
   function buildVendorRepairCommand() {
     const isWin = /win/i.test(navigator.platform || navigator.userAgent || '');
     if (isWin) {
-      return 'cd "$env:USERPROFILE\\.gemini\\config\\plugins\\antigravity-sidecar-studio\\sidecars\\studio"; npm ci';
+      return 'cd "$env:USERPROFILE\\.gemini\\config\\plugins\\sidecar-view\\sidecars\\view"; npm ci';
     }
-    return 'cd ~/.gemini/config/plugins/antigravity-sidecar-studio/sidecars/studio && npm ci';
+    return 'cd ~/.gemini/config/plugins/sidecar-view/sidecars/view && npm ci';
   }
 
   function stopVendorRecoveryWatcher() {
@@ -186,7 +189,7 @@
       copyBtn?.classList.remove('is-hidden');
       dismissBtn?.classList.remove('is-hidden');
       const missingCount = state.missingVendorAssets.length || missingFrontend.length;
-      bannerText.textContent = `检测到缺少 ${missingCount} 项离线预览依赖（sidecars/studio/node_modules），请使用官方 Release 离线包覆盖安装或运行 npm ci 修复后再点击「重载面板」。`;
+      bannerText.textContent = `检测到缺少 ${missingCount} 项离线预览依赖（sidecars/view/node_modules），请使用官方 Release 离线包覆盖安装或运行 npm ci 修复后再点击「重载面板」。`;
       banner.classList.toggle('is-hidden', state.vendorBannerDismissed);
       return;
     }
@@ -287,6 +290,129 @@
       }
     } catch {}
     return false;
+  }
+
+  // ---------- Dev Hot Reload Client ----------
+  function stopDevReloadClient() {
+    if (state.devReconnectTimer) {
+      clearTimeout(state.devReconnectTimer);
+      state.devReconnectTimer = null;
+    }
+    if (state.devEventSource) {
+      try {
+        state.devEventSource.close();
+      } catch {}
+      state.devEventSource = null;
+    }
+  }
+
+  function hotSwapStylesheet(pathname, ts) {
+    const links = Array.from(document.querySelectorAll('link[rel="stylesheet"]'));
+    let matched = false;
+    for (const oldLink of links) {
+      let linkPath = '';
+      try {
+        linkPath = new URL(oldLink.href, global.location.href).pathname;
+      } catch {
+        continue;
+      }
+      if (linkPath !== pathname) continue;
+      matched = true;
+      const nextLink = document.createElement('link');
+      nextLink.rel = 'stylesheet';
+      if (oldLink.id) nextLink.id = oldLink.id;
+      nextLink.href = `${pathname}?_hmr=${ts || Date.now()}`;
+      // 先加载新样式表再移除旧节点，避免热替换时出现闪烁
+      nextLink.addEventListener('load', () => {
+        oldLink.remove();
+      }, { once: true });
+      nextLink.addEventListener('error', () => {
+        nextLink.remove();
+      }, { once: true });
+      if (oldLink.id) oldLink.removeAttribute('id');
+      oldLink.insertAdjacentElement('afterend', nextLink);
+    }
+    if (matched) {
+      showToast(`样式已热更新: ${pathname}`, 1500);
+      return true;
+    }
+    return false;
+  }
+
+  function scheduleDevPageReload(filePath) {
+    if (state.activeController?.isDirty?.()) {
+      showToast(`检测到代码更新 (${filePath || '源码'})，当前有未保存修改，保存后点击刷新生效`, 3600);
+      return;
+    }
+    global.location.reload();
+  }
+
+  function waitForBackendRestartAndReload(attempts = 0) {
+    if (state.devReconnectTimer) {
+      clearTimeout(state.devReconnectTimer);
+      state.devReconnectTimer = null;
+    }
+    if (attempts > 45) return;
+    state.devReconnectTimer = setTimeout(async () => {
+      state.devReconnectTimer = null;
+      try {
+        const health = await getJson('/api/health');
+        if (health?.success && health.bootId) {
+          if (state.bootId && health.bootId !== state.bootId) {
+            scheduleDevPageReload('backend');
+            return;
+          }
+          // 后端未换进程但已恢复连接，重新拉起 SSE
+          startDevReloadClient();
+          return;
+        }
+      } catch {}
+      waitForBackendRestartAndReload(attempts + 1);
+    }, attempts === 0 ? 250 : 380);
+  }
+
+  function startDevReloadClient() {
+    if (!state.devReload || typeof global.EventSource !== 'function') return;
+    stopDevReloadClient();
+    const es = new global.EventSource('/api/dev/events');
+    state.devEventSource = es;
+
+    es.onmessage = (ev) => {
+      let msg = null;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'connected') {
+        if (state.bootId && msg.bootId && msg.bootId !== state.bootId) {
+          scheduleDevPageReload('backend');
+        }
+        return;
+      }
+      if (msg.type === 'css' && typeof msg.path === 'string') {
+        if (!hotSwapStylesheet(msg.path, msg.ts)) {
+          scheduleDevPageReload(msg.path);
+        }
+        return;
+      }
+      if (msg.type === 'reload') {
+        scheduleDevPageReload(msg.path || 'frontend');
+        return;
+      }
+      if (msg.type === 'restarting') {
+        stopDevReloadClient();
+        showToast('后端代码已变更，正在等待热重启...', 2200);
+        waitForBackendRestartAndReload(0);
+      }
+    };
+
+    es.onerror = () => {
+      // 后端重启或连接中断时主动关闭并轮询等待新 bootId 上线
+      stopDevReloadClient();
+      waitForBackendRestartAndReload(0);
+    };
   }
 
   $('wsVendorCopyCmdBtn')?.addEventListener('click', () => {
@@ -609,11 +735,13 @@
     const row = document.createElement('div');
     const activeKey = pathKey(state.activeFile?.path);
     row.className = `ws-tree-row ${item.ignored ? 'is-ignored' : ''} ${
+      item.gitIgnored ? 'is-gitignored' : ''
+    } ${
       Boolean(activeKey) && activeKey === pathKey(item.path) ? 'is-active' : ''
     }`;
     row.dataset.path = item.path;
     row.style.paddingLeft = `${8 + depth * 14}px`;
-    row.title = item.path;
+    row.title = item.gitIgnored ? `${item.path}（已由 .gitignore 忽略）` : item.path;
 
     const arrow = document.createElement('span');
     arrow.className = 'ws-tree-arrow';
@@ -1279,7 +1407,7 @@
       } else {
         title.textContent = '缺少离线预览依赖 (node_modules)';
         desc.textContent =
-          '检测到插件目录缺少离线前端依赖（常见于通过源码包或第三方市场安装）。请改用官方 Release 离线整合包覆盖安装，或在插件 sidecars/studio 目录运行 npm ci 后点击「重载面板」。';
+          '检测到插件目录缺少离线前端依赖（常见于通过源码包或第三方市场安装）。请改用官方 Release 离线整合包覆盖安装，或在插件 sidecars/view 目录运行 npm ci 后点击「重载面板」。';
       }
 
       if (missingList.length > 0) {
@@ -1898,7 +2026,7 @@
     stage.innerHTML = `
       <div id="previewEmptyState" class="ws-empty-welcome">
         <div class="ws-empty-hero" data-ws-icon="hero-workspace" data-size="52"></div>
-        <h3>Sidecar Studio 三合一工作台</h3>
+        <h3>Sidecar View 三合一工作台</h3>
         <p>从左侧文件树或上方文档标签栏点击任意文件即可实时高保真预览：<br>Word (<code>.docx</code>) · Excel (<code>.xlsx/.xls/.csv</code>) · PPT (<code>.pptx</code>) · PDF · Markdown · 图片 · 视频 (<code>.mp4</code>) · 代码</p>
         <div id="welcomeRecentDocs" class="ws-welcome-recents"></div>
       </div>
@@ -2686,12 +2814,12 @@
     const isWin = /win/i.test(navigator.platform || navigator.userAgent || '');
     if (status?.installMode === 'git') {
       return isWin
-        ? 'git -C "$env:USERPROFILE\\.gemini\\config\\plugins\\antigravity-sidecar-studio" pull --ff-only'
-        : 'git -C ~/.gemini/config/plugins/antigravity-sidecar-studio pull --ff-only';
+        ? 'git -C "$env:USERPROFILE\\.gemini\\config\\plugins\\sidecar-view" pull --ff-only'
+        : 'git -C ~/.gemini/config/plugins/sidecar-view pull --ff-only';
     }
     return isWin
-      ? 'node "$env:USERPROFILE\\.gemini\\config\\plugins\\antigravity-sidecar-studio\\sidecars\\studio\\scripts\\update.mjs" --apply'
-      : 'node ~/.gemini/config/plugins/antigravity-sidecar-studio/sidecars/studio/scripts/update.mjs --apply';
+      ? 'node "$env:USERPROFILE\\.gemini\\config\\plugins\\sidecar-view\\sidecars\\view\\scripts\\update.mjs" --apply'
+      : 'node ~/.gemini/config/plugins/sidecar-view/sidecars/view/scripts/update.mjs --apply';
   }
 
   function renderUpdateCenterUi() {
@@ -2706,8 +2834,8 @@
       btn.title = hasUpdate
         ? `发现新版本 v${st.latest?.version}（点击查看并更新）`
         : st?.currentVersion
-          ? `Sidecar Studio v${st.currentVersion} · 检查更新`
-          : '检查 Sidecar Studio 更新';
+          ? `Sidecar View v${st.currentVersion} · 检查更新`
+          : '检查 Sidecar View 更新';
     }
 
     if (!st || !state.updateModalOpen) return;
@@ -2872,7 +3000,7 @@
     if (state.updateReconnectTimer) return;
 
     const startedAt = Date.now();
-    $('updateProgressLabel').textContent = '正在等待 Sidecar Studio 重启并重新连接...';
+    $('updateProgressLabel').textContent = '正在等待 Sidecar View 重启并重新连接...';
     $('updateProgressDetail').textContent = '99%';
     $('updateProgressFill').style.width = '99%';
     $('updateReconnectRow').classList.add('is-hidden');
@@ -2898,7 +3026,7 @@
         clearInterval(state.updateReconnectTimer);
         state.updateReconnectTimer = null;
         $('updateProgressLabel').textContent =
-          '更新已写入磁盘，等待自动重连超时。请点击「重新连接」或关闭后重新打开 Sidecar Studio 面板。';
+          '更新已写入磁盘，等待自动重连超时。请点击「重新连接」或关闭后重新打开 Sidecar View 面板。';
         $('updateReconnectRow').classList.remove('is-hidden');
         renderUpdateCenterUi();
       }
@@ -3072,15 +3200,15 @@
   $('updateCopyUrlBtn').addEventListener('click', () => {
     const url =
       state.updateStatus?.latest?.releaseUrl ||
-      `https://github.com/${state.updateStatus?.repo?.slug || 'burnerous/antigravity-sidecar-studio'}/releases/latest`;
+      `https://github.com/${state.updateStatus?.repo?.slug || 'burnerous/sidecar-view'}/releases/latest`;
     copyText(url, '已复制 GitHub Release 链接');
   });
 
   $('updateAskAiBtn').addEventListener('click', async () => {
     const v = state.updateStatus?.latest?.version;
     const msg = v
-      ? `请帮我检查并更新 Sidecar Studio 插件到最新版本 v${v}。`
-      : '请帮我检查并更新 Sidecar Studio 插件到最新版本。';
+      ? `请帮我检查并更新 Sidecar View 插件到最新版本 v${v}。`
+      : '请帮我检查并更新 Sidecar View 插件到最新版本。';
     closeUpdateModal();
     await sendToAgent(msg);
   });
@@ -3093,7 +3221,7 @@
         return;
       }
     } catch {}
-    showToast('Sidecar Studio 尚未就绪，请稍候再试或重新打开面板');
+    showToast('Sidecar View 尚未就绪，请稍候再试或重新打开面板');
   });
 
   function parseDeepLinkFileParam(rawParam) {
@@ -3188,6 +3316,10 @@
       const health = await getJson('/api/health');
       state.capabilities = health.converters || {};
       state.bootId = health.bootId || '';
+      state.devReload = Boolean(health?.devReload);
+      if (state.devReload) {
+        startDevReloadClient();
+      }
       if (Number.isFinite(health?.generation)) {
         state.workspaceGen = Math.max(state.workspaceGen, health.generation);
       }
@@ -3206,7 +3338,7 @@
 
     const initialUpdateStatus = await refreshUpdateStatus();
     if (initialUpdateStatus?.justUpdated && initialUpdateStatus.lastUpdate?.toVersion) {
-      showToast(`✅ Sidecar Studio 已更新至 v${initialUpdateStatus.lastUpdate.toVersion}`, 3800);
+      showToast(`✅ Sidecar View 已更新至 v${initialUpdateStatus.lastUpdate.toVersion}`, 3800);
       postJson('/api/update/ack-updated', {}).catch(() => {});
     }
     if (initialUpdateStatus?.autoCheck !== false) {
@@ -3270,6 +3402,7 @@
       for (const id of state.pollTimers) clearInterval(id);
       state.pollTimers = [];
       stopVendorRecoveryWatcher();
+      stopDevReloadClient();
       stopUpdatePolling();
       resetUpdateDirtyConfirm();
       try {

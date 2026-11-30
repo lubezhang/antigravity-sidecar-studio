@@ -19,10 +19,10 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const REPO_ROOT = resolve(__dirname, '..');
-const STUDIO_DIR = join(REPO_ROOT, 'sidecars', 'studio');
+const STUDIO_DIR = join(REPO_ROOT, 'sidecars', 'view');
 
 function printHelp() {
-  console.log(`Sidecar Studio 一键发版脚本 (scripts/release.mjs)
+  console.log(`Sidecar View 一键发版脚本 (scripts/release.mjs)
 
 用法:
   node scripts/release.mjs <version> [options]
@@ -193,8 +193,8 @@ function runPrivacyAudit() {
     const rel = relative(REPO_ROOT, full).replace(/\\/g, '/');
     if (
       rel === 'scripts/release.mjs' ||
-      rel === 'sidecars/studio/package-lock.json' ||
-      rel.startsWith('sidecars/studio/public/previewers/')
+      rel === 'sidecars/view/package-lock.json' ||
+      rel.startsWith('sidecars/view/public/previewers/')
     ) {
       continue;
     }
@@ -262,8 +262,8 @@ function syncVersionFiles(version, tag) {
   let readme = readFileSync(readmePath, 'utf8');
   readme = readme.replace(/Release-v[0-9A-Za-z._-]+-3b82f6/g, `Release-${tag}-3b82f6`);
   readme = readme.replace(
-    /antigravity-sidecar-studio-v[0-9A-Za-z._-]+-offline\.zip/g,
-    `antigravity-sidecar-studio-${tag}-offline.zip`
+    /sidecar-view-v[0-9A-Za-z._-]+-offline\.zip/g,
+    `sidecar-view-${tag}-offline.zip`
   );
   writeFileSync(readmePath, readme, 'utf8');
   console.log('  ✓ 已更新 plugin.json, package.json, package-lock.json, README.md');
@@ -328,9 +328,9 @@ function buildReleaseNotes({ version, tag, userNotes, zipName, zipBytes, sha256,
   const mib = (zipBytes / (1024 * 1024)).toFixed(2);
   const changelogSection = userNotes
     ? `### 📝 更新内容\n\n${userNotes}\n`
-    : `### 📝 更新内容\n\n- 发布 Sidecar Studio ${tag} 维护更新。\n`;
+    : `### 📝 更新内容\n\n- 发布 Sidecar View ${tag} 维护更新。\n`;
 
-  return `## Sidecar Studio (\`antigravity-sidecar-studio\`) ${tag}
+  return `## Sidecar View (\`sidecar-view\`) ${tag}
 
 ${changelogSection}
 ---
@@ -343,8 +343,8 @@ ${changelogSection}
 2. 解压至 Antigravity 全局插件目录：
    - **Windows**：\`%USERPROFILE%\\.gemini\\config\\plugins\\\`
    - **macOS / Linux**：\`~/.gemini/config/plugins/\`
-3. 确保解压后的结构为 \`.../.gemini/config/plugins/antigravity-sidecar-studio/plugin.json\`（仅一层同名目录），本机需有 **Node.js \`>= 20.0.0\`**。
-4. 打开或重启 Antigravity，在插件管理确认 **\`Sidecar Studio\`** 已启用即可。
+3. 确保解压后的结构为 \`.../.gemini/config/plugins/sidecar-view/plugin.json\`（仅一层同名目录），本机需有 **Node.js \`>= 20.0.0\`**。
+4. 打开或重启 Antigravity，在插件管理确认 **\`Sidecar View\`** 已启用即可。
 
 ---
 
@@ -362,7 +362,7 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const { version, tag, dryRun, allowDirty } = opts;
 
-  console.log(`\n=== Sidecar Studio 一键发版 ${dryRun ? '(DRY-RUN 试运行)' : '(正式发布)'}: ${tag} ===\n`);
+  console.log(`\n=== Sidecar View 一键发版 ${dryRun ? '(DRY-RUN 试运行)' : '(正式发布)'}: ${tag} ===\n`);
 
   // Preflight checks
   runCmd('git', ['--version'], { capture: true });
@@ -400,7 +400,7 @@ async function main() {
   const nmDir = join(STUDIO_DIR, 'node_modules');
   if (!existsSync(nmDir)) {
     if (dryRun) {
-      fail(`未检测到 ${nmDir}，试运行前请先在 sidecars/studio 下运行 npm ci`);
+      fail(`未检测到 ${nmDir}，试运行前请先在 sidecars/view 下运行 npm ci`);
     }
     console.log('  未检测到 node_modules，正在执行 npm ci...');
     runNpm(['ci'], { cwd: STUDIO_DIR });
@@ -417,7 +417,7 @@ async function main() {
     console.log(`[3/6] [dry-run] 跳过写入版本号修改（将同步目标设为 ${version}）`);
   }
 
-  console.log('[4/6] 运行 sidecars/studio 自动化自测 (npm test)...');
+  console.log('[4/6] 运行 sidecars/view 自动化自测 (npm test)...');
   const testOut = runNpm(['test'], { cwd: STUDIO_DIR, capture: true });
   const testLine =
     testOut
@@ -433,8 +433,8 @@ async function main() {
   const tempRoot = mkdtempSync(join(tmpdir(), 'sidecar-release-'));
   try {
     const stageParent = join(tempRoot, 'stage');
-    const stagePlugin = join(stageParent, 'antigravity-sidecar-studio');
-    const zipName = `antigravity-sidecar-studio-${tag}-offline.zip`;
+    const stagePlugin = join(stageParent, 'sidecar-view');
+    const zipName = `sidecar-view-${tag}-offline.zip`;
     const zipPath = join(tempRoot, zipName);
 
     console.log(`[5/6] 在临时目录打包跨平台离线 zip (${zipName})...`);
@@ -451,12 +451,12 @@ async function main() {
     for (const dirName of ['assets', 'rules', 'skills']) {
       cpSync(join(REPO_ROOT, dirName), join(stagePlugin, dirName), { recursive: true });
     }
-    cpSync(STUDIO_DIR, join(stagePlugin, 'sidecars', 'studio'), {
+    cpSync(STUDIO_DIR, join(stagePlugin, 'sidecars', 'view'), {
       recursive: true,
       filter: (src) => !/(?:^|[\\/])(\.DS_Store|Thumbs\.db|Desktop\.ini|cache|\.cache|tmp)$/i.test(src),
     });
 
-    const zipStats = createCrossPlatformZip(stageParent, 'antigravity-sidecar-studio', zipPath);
+    const zipStats = createCrossPlatformZip(stageParent, 'sidecar-view', zipPath);
     const zipBytes = statSync(zipPath).size;
     const sha256 = createHash('sha256').update(readFileSync(zipPath)).digest('hex').toUpperCase();
     console.log(
@@ -495,7 +495,7 @@ async function main() {
     if (staged.length > 0) {
       runCmd('git', ['commit', '-m', `chore(release): ${tag}`]);
     }
-    runCmd('git', ['tag', '-a', tag, '-m', `Sidecar Studio ${tag}`]);
+    runCmd('git', ['tag', '-a', tag, '-m', `Sidecar View ${tag}`]);
     runCmd('git', ['push', 'origin', 'main', '--follow-tags']);
 
     const notesTmp = join(tempRoot, 'release-notes.md');
@@ -509,7 +509,7 @@ async function main() {
         zipPath,
         shaSumsPath,
         '--title',
-        `Sidecar Studio ${tag}`,
+        `Sidecar View ${tag}`,
         '--notes-file',
         notesTmp,
       ],

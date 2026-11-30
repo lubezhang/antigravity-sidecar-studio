@@ -94,6 +94,23 @@ function parseEnvWorkspaceList() {
   return out;
 }
 
+function resolveWithExistingAncestor(localPath) {
+  const pending = [];
+  let cur = localPath;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) return localPath;
+    pending.push(basename(cur));
+    cur = parent;
+  }
+  try {
+    const realAncestor = realpathSync(cur);
+    return pending.length > 0 ? join(realAncestor, ...pending.reverse()) : realAncestor;
+  } catch {
+    return localPath;
+  }
+}
+
 export class SecurityManager {
   #roots = new Map(); // normalizedRealPath -> { path, uri, name }
   #hostLockedRoots = new Map(); // normalizedRealPath -> { path, uri, name }
@@ -272,15 +289,16 @@ export class SecurityManager {
         throw makeHttpError(403, 'Failed to resolve path');
       }
     } else {
+      const resolvedLocal = resolveWithExistingAncestor(local);
       if (mustExist) {
         // Distinguish 403 outside sandbox vs 404 inside sandbox
-        const inSandbox = roots.some((r) => isUnderRoot(local, r));
+        const inSandbox = roots.some((r) => isUnderRoot(resolvedLocal, r));
         if (!inSandbox) {
           throw makeHttpError(403, 'Access denied: path outside allowed workspace');
         }
         throw makeHttpError(404, 'File or directory not found');
       }
-      real = local;
+      real = resolvedLocal;
     }
 
     const allowed = roots.some((r) => isUnderRoot(real, r));

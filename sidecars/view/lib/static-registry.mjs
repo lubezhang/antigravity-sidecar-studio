@@ -258,11 +258,74 @@ export function createDynamicVendorDirHandler(studioDir) {
   };
 }
 
+/**
+ * 开发热更新兜底处理器：支持开发期间在 public/ 下新增文件时免重启后端即可访问。
+ */
+export function createDynamicPublicFileHandler(studioDir) {
+  const publicDir = join(studioDir, 'public');
+  return (pathname) => {
+    if (!pathname || !pathname.startsWith('/') || pathname === '/' || pathname === '/index.html') {
+      return null;
+    }
+    let rel;
+    try {
+      rel = decodeURIComponent(pathname.slice(1));
+    } catch {
+      return null;
+    }
+    if (!rel || rel.includes('\0') || rel.includes('\\') || rel.startsWith('/')) {
+      return null;
+    }
+    const segments = rel.split('/');
+    if (segments.some((s) => !s || s === '.' || s === '..')) {
+      return null;
+    }
+    if (!existsSync(publicDir)) return null;
+    let realPublic;
+    try {
+      realPublic = realpathSync(publicDir);
+    } catch {
+      return null;
+    }
+    const candidate = resolve(realPublic, rel);
+    if (!isWithinDir(candidate, realPublic) || !existsSync(candidate)) {
+      return null;
+    }
+    let realFile;
+    try {
+      realFile = realpathSync(candidate);
+    } catch {
+      return null;
+    }
+    if (!isWithinDir(realFile, realPublic) || !isExistingFile(realFile)) {
+      return null;
+    }
+    try {
+      const body = readFileSync(realFile);
+      const ext = extname(realFile).toLowerCase();
+      const contentType = STATIC_MIME_TYPES[ext] || 'application/octet-stream';
+      return {
+        status: 200,
+        contentType,
+        body,
+        headers: {
+          'Cache-Control': 'no-store',
+          'Content-Length': String(body.length),
+          'X-Content-Type-Options': 'nosniff',
+        },
+      };
+    } catch {
+      return null;
+    }
+  };
+}
+
 export function registerAllStaticAssets(app, ResponseClass, studioDir) {
   const publicDir = join(studioDir, 'public');
   const { vendorFiles, vendorDirs } = getVendorManifest(studioDir);
   const missing = [];
   const missingVendorDirs = [];
+  const registeredPublicRoutes = new Set();
   let count = 0;
 
   // 1. Entry HTML pages
@@ -287,6 +350,7 @@ export function registerAllStaticAssets(app, ResponseClass, studioDir) {
       if (relPosix === 'index.html') continue;
       const route = `/${relPosix}`;
       app.api(route, makeFileResponder(ResponseClass, diskPath, { cacheControl: 'no-store', routeLabel: route }), 'GET');
+      registeredPublicRoutes.add(route);
       count += 1;
     }
   } else {
@@ -336,6 +400,7 @@ export function registerAllStaticAssets(app, ResponseClass, studioDir) {
     count,
     missing,
     missingVendorDirs,
+    registeredPublicRoutes,
     getMissingVendorAssets: () => inspectVendorAssets(studioDir),
   };
 }

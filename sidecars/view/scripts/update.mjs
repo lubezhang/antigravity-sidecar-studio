@@ -12,10 +12,10 @@ const DEFAULT_STUDIO_DIR = resolve(__dirname, '..');
 const DEFAULT_PLUGIN_ROOT = resolve(DEFAULT_STUDIO_DIR, '..', '..');
 
 function printHelp(out = console.log) {
-  out(`Sidecar Studio 更新工具 (sidecars/studio/scripts/update.mjs)
+  out(`Sidecar View 更新工具 (sidecars/view/scripts/update.mjs)
 
 用法:
-  node sidecars/studio/scripts/update.mjs [options]
+  node sidecars/view/scripts/update.mjs [options]
 
 选项:
   --check                 仅检查是否有可用更新（默认行为）
@@ -68,7 +68,7 @@ export async function runUpdateCli(argv = [], deps = {}) {
   try {
     opts = parseCliArgs(argv);
   } catch (err) {
-    stderr(`[sidecar-studio-update] ${err.message}`);
+    stderr(`[sidecar-view-update] ${err.message}`);
     return 1;
   }
 
@@ -78,12 +78,12 @@ export async function runUpdateCli(argv = [], deps = {}) {
   }
 
   const pluginRoot = resolve(deps.pluginRoot || DEFAULT_PLUGIN_ROOT);
-  const studioDir = resolve(deps.studioDir || join(pluginRoot, 'sidecars', 'studio'));
+  const studioDir = resolve(deps.studioDir || join(pluginRoot, 'sidecars', 'view'));
   const dataDir = resolve(
     deps.dataDir ||
       process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR ||
-      join(resolveAppDataDir(), 'sidecar_data', 'antigravity-sidecar-studio-cli') ||
-      join(tmpdir(), 'sidecar-studio-updater')
+      join(resolveAppDataDir(), 'sidecar_data', 'sidecar-view-cli') ||
+      join(tmpdir(), 'sidecar-view-updater')
   );
 
   const updater = new PluginUpdater({
@@ -116,11 +116,11 @@ export async function runUpdateCli(argv = [], deps = {}) {
         stdout(JSON.stringify({ ok: job?.state === 'completed', status: finalStatus, job }, null, 2));
       } else if (job?.state === 'completed') {
         stdout(
-          `[Sidecar Studio] 更新成功：v${job.fromVersion} -> v${job.targetVersion} (${job.installMode})\n` +
-            `提示：若侧边栏正在运行，将在数秒内自动热重启；如未自动刷新，请重新打开 Sidecar Studio 面板。`
+          `[Sidecar View] 更新成功：v${job.fromVersion} -> v${job.targetVersion} (${job.installMode})\n` +
+            `提示：若侧边栏正在运行，将在数秒内自动热重启；如未自动刷新，请重新打开 Sidecar View 面板。`
         );
       } else {
-        stderr(`[Sidecar Studio] ${job?.message || '更新失败'}`);
+        stderr(`[Sidecar View] ${job?.message || '更新失败'}`);
         return 1;
       }
       return job?.state === 'completed' ? 0 : 1;
@@ -130,21 +130,21 @@ export async function runUpdateCli(argv = [], deps = {}) {
       stdout(JSON.stringify({ ok: true, status }, null, 2));
     } else if (status.updateAvailable) {
       stdout(
-        `[Sidecar Studio] 发现新版本：v${status.currentVersion} -> v${status.latest.version}\n` +
+        `[Sidecar View] 发现新版本：v${status.currentVersion} -> v${status.latest.version}\n` +
           `安装模式：${status.installMode}${status.gitInfo?.blockReason ? `（受限：${status.gitInfo.blockReason}）` : ''}\n` +
           `发布页面：${status.latest.releaseUrl}\n` +
           (status.latest.changelog ? `\n更新内容：\n${status.latest.changelog}\n` : '') +
-          `\n可执行 --apply 参数立即更新，或在 Sidecar Studio 侧边栏右上角点击更新按钮。`
+          `\n可执行 --apply 参数立即更新，或在 Sidecar View 侧边栏右上角点击更新按钮。`
       );
     } else {
-      stdout(`[Sidecar Studio] 当前已是最新版本 v${status.currentVersion} (${status.installMode})。`);
+      stdout(`[Sidecar View] 当前已是最新版本 v${status.currentVersion} (${status.installMode})。`);
     }
     return 0;
   } catch (err) {
     if (opts.json) {
       stdout(JSON.stringify({ ok: false, error: err?.message || String(err) }, null, 2));
     } else {
-      stderr(`[Sidecar Studio] 检查/更新失败: ${err?.message || String(err)}`);
+      stderr(`[Sidecar View] 检查/更新失败: ${err?.message || String(err)}`);
     }
     return 1;
   }

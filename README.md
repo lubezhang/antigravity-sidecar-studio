@@ -1,9 +1,9 @@
 <div align="center">
-  <img src="assets/logo.svg" alt="Sidecar Studio Logo" width="96" height="96" />
-  <h1>Sidecar Studio</h1>
+  <img src="assets/logo.svg" alt="Sidecar View Logo" width="96" height="96" />
+  <h1>Sidecar View</h1>
   <p><strong>把整个文档工作台装进 Google Antigravity 全局侧边栏</strong></p>
   <p>
-    <a href="https://github.com/burnerous/antigravity-sidecar-studio/releases/latest">
+    <a href="https://github.com/burnerous/sidecar-view/releases/latest">
       <img src="https://img.shields.io/badge/Release-v1.5.2-3b82f6?style=flat-square" alt="Release v1.0.0" />
     </a>
     <a href="./LICENSE">
@@ -14,9 +14,9 @@
   </p>
 </div>
 
-> **English Summary**: **Sidecar Studio (`antigravity-sidecar-studio`)** is an offline-first auxiliary pane plugin for **Google Antigravity** (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`). It combines a live **Workspace File Tree**, high-fidelity **Word / Excel / PPT / PDF / Markdown / Image / MP4 video** preview & in-place editing (with instant quote-to-AI feedback and <2s auto-refresh), and a strict read-only **Conversation Trajectory Inspector** inside one unified dark-aurora sidebar. Jump directly to [Quick Start (Offline Zip / Source)](#-快速安装quick-start) or download the ready-to-use package from [GitHub Releases](https://github.com/burnerous/antigravity-sidecar-studio/releases/latest).
+> **English Summary**: **Sidecar View (`sidecar-view`)** is an offline-first auxiliary pane plugin for **Google Antigravity** (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`). It combines a live **Workspace File Tree**, high-fidelity **Word / Excel / PPT / PDF / Markdown / Image / MP4 video** preview & in-place editing (with instant quote-to-AI feedback and <2s auto-refresh), and a strict read-only **Conversation Trajectory Inspector** inside one unified dark-aurora sidebar. Jump directly to [Quick Start (Offline Zip / Source)](#-快速安装quick-start) or download the ready-to-use package from [GitHub Releases](https://github.com/burnerous/sidecar-view/releases/latest).
 
-> 🎬 **演示视频**：[Antigravity侧边栏增强插件「Sidecar Studio」：告别繁琐的切屏，在侧边栏预览修改word、Excel、ppt！](https://www.bilibili.com/video/BV1SWyhzAE55/)（Bilibili · `BV1SWyhzAE55` · UP 主 **`Lu0H1N`**）
+> 🎬 **演示视频**：[Antigravity侧边栏增强插件「Sidecar View」：告别繁琐的切屏，在侧边栏预览修改word、Excel、ppt！](https://www.bilibili.com/video/BV1SWyhzAE55/)（Bilibili · `BV1SWyhzAE55` · UP 主 **`Lu0H1N`**）
 
 ---
 
@@ -45,19 +45,19 @@
 
 离线整合包已预先打包全部前端离线依赖（均为纯 JS，**跨 Windows / macOS / Linux 通用**），下载解压即可使用，无需运行 `npm install`。
 
-1. 前往 [**Releases 页面**](https://github.com/burnerous/antigravity-sidecar-studio/releases/latest) 下载 `antigravity-sidecar-studio-v1.5.2-offline.zip`。
+1. 前往 [**Releases 页面**](https://github.com/burnerous/sidecar-view/releases/latest) 下载 `sidecar-view-v1.5.2-offline.zip`。
 2. 解压到 Antigravity 全局插件目录：
    - **Windows**：`%USERPROFILE%\.gemini\config\plugins\`
    - **macOS / Linux**：`~/.gemini/config/plugins/`
-3. 确认解压后的目录层级**只有一层**（切勿套娃两层 `antigravity-sidecar-studio/antigravity-sidecar-studio/`）：
+3. 确认解压后的目录层级**只有一层**（切勿套娃两层 `sidecar-view/sidecar-view/`）：
    ```text
-   ~/.gemini/config/plugins/antigravity-sidecar-studio/
+   ~/.gemini/config/plugins/sidecar-view/
    ├── plugin.json        ✅ 确保这一层直接能看到 plugin.json
    ├── assets/
    ├── rules/
    ├── skills/
    └── sidecars/
-       └── studio/
+       └── view/
            ├── node_modules/
            └── server.mjs
    ```
@@ -70,8 +70,8 @@
    ```powershell
    $pluginsDir = Join-Path $env:USERPROFILE ".gemini\config\plugins"
    New-Item -ItemType Directory -Force -Path $pluginsDir | Out-Null
-   $zipPath = Join-Path $env:TEMP "antigravity-sidecar-studio-v1.5.2-offline.zip"
-   Invoke-WebRequest -Uri "https://github.com/burnerous/antigravity-sidecar-studio/releases/latest/download/antigravity-sidecar-studio-v1.5.2-offline.zip" -OutFile $zipPath
+   $zipPath = Join-Path $env:TEMP "sidecar-view-v1.5.2-offline.zip"
+   Invoke-WebRequest -Uri "https://github.com/burnerous/sidecar-view/releases/latest/download/sidecar-view-v1.5.2-offline.zip" -OutFile $zipPath
    Expand-Archive -Path $zipPath -DestinationPath $pluginsDir -Force
    Remove-Item $zipPath -Force
    ```
@@ -80,15 +80,15 @@
    ```bash
    PLUGINS_DIR="$HOME/.gemini/config/plugins"
    mkdir -p "$PLUGINS_DIR"
-   curl -fsSL -o /tmp/antigravity-sidecar-studio.zip \
-     "https://github.com/burnerous/antigravity-sidecar-studio/releases/latest/download/antigravity-sidecar-studio-v1.5.2-offline.zip"
-   unzip -oq /tmp/antigravity-sidecar-studio.zip -d "$PLUGINS_DIR"
-   rm -f /tmp/antigravity-sidecar-studio.zip
+   curl -fsSL -o /tmp/sidecar-view.zip \
+     "https://github.com/burnerous/sidecar-view/releases/latest/download/sidecar-view-v1.5.2-offline.zip"
+   unzip -oq /tmp/sidecar-view.zip -d "$PLUGINS_DIR"
+   rm -f /tmp/sidecar-view.zip
    ```
 
    </details>
 
-5. 打开或重启 **Antigravity**，在插件管理（`Customizations / Plugins`）中确认 **`Sidecar Studio`** 已启用。点击顶部辅助面板 `+` 号或对话中的 `[📂 在 Sidecar Studio 中预览](sidecar://antigravity-sidecar-studio/studio/)` 胶囊链接即可打开！
+5. 打开或重启 **Antigravity**，在插件管理（`Customizations / Plugins`）中确认 **`Sidecar View`** 已启用。点击顶部辅助面板 `+` 号或对话中的 `[📂 在 Sidecar View 中预览](sidecar://sidecar-view/view/)` 胶囊链接即可打开！
 
 ---
 
@@ -99,8 +99,8 @@
 $pluginsDir = Join-Path $env:USERPROFILE ".gemini\config\plugins"
 New-Item -ItemType Directory -Force -Path $pluginsDir | Out-Null
 Set-Location $pluginsDir
-git clone https://github.com/burnerous/antigravity-sidecar-studio.git
-Set-Location ".\antigravity-sidecar-studio\sidecars\studio"
+git clone https://github.com/burnerous/sidecar-view.git
+Set-Location ".\sidecar-view\sidecars\view"
 npm ci
 npm test   # 可选：验证本地全套自测通过
 ```
@@ -108,8 +108,8 @@ npm test   # 可选：验证本地全套自测通过
 **macOS / Linux (Bash)**:
 ```bash
 mkdir -p ~/.gemini/config/plugins && cd ~/.gemini/config/plugins
-git clone https://github.com/burnerous/antigravity-sidecar-studio.git
-cd antigravity-sidecar-studio/sidecars/studio
+git clone https://github.com/burnerous/sidecar-view.git
+cd sidecar-view/sidecars/view
 npm ci
 npm test   # 可选：验证本地全套自测通过
 ```
@@ -166,9 +166,9 @@ npm test   # 可选：验证本地全套自测通过
 <details>
 <summary><b>1. 安装后侧边栏不显示，或插件报错无法启动怎么办？</b></summary>
 
-1. 检查目录名与层级：确保路径是 `.../.gemini/config/plugins/antigravity-sidecar-studio/plugin.json`，而不是两层同名文件夹套娃，且之前自己手动装过的旧插件目录不与同名插件冲突。
+1. 检查目录名与层级：确保路径是 `.../.gemini/config/plugins/sidecar-view/plugin.json`，而不是两层同名文件夹套娃，且之前自己手动装过的旧插件目录不与同名插件冲突。
 2. 检查 Node.js 版本：确保终端里 `node -v` 输出 **`>= 20.0.0`**。
-3. 确认是否安装了依赖：如果是 `git clone` 的源码，必须先进入 `sidecars/studio` 完成 `npm ci`（或直接改用 Release 离线整合包）。
+3. 确认是否安装了依赖：如果是 `git clone` 的源码，必须先进入 `sidecars/view` 完成 `npm ci`（或直接改用 Release 离线整合包）。
 
 </details>
 
@@ -182,16 +182,16 @@ npm test   # 可选：验证本地全套自测通过
 <details>
 <summary><b>3. 运行 <code>npm test</code> 时为什么会探测宿主 <code>sidecar_sdk</code>？</b></summary>
 
-运行在 Antigravity 宿主内时会自动挂载宿主环境自带的 `sidecar_sdk`；在独立终端运行 `npm test` 时，如果当前目录未单独安装 `sidecar_sdk` 包，[server.mjs](sidecars/studio/server.mjs) 会自动按 `~/.gemini/antigravity/lib/node_modules/sidecar_sdk/index.mjs` 探测本机宿主随附的 SDK。
+运行在 Antigravity 宿主内时会自动挂载宿主环境自带的 `sidecar_sdk`；在独立终端运行 `npm test` 时，如果当前目录未单独安装 `sidecar_sdk` 包，[server.mjs](sidecars/view/server.mjs) 会自动按 `~/.gemini/antigravity/lib/node_modules/sidecar_sdk/index.mjs` 探测本机宿主随附的 SDK。
 
 </details>
 
 <details>
 <summary><b>4. 如何更新或卸载？</b></summary>
 
-- **方式 A（推荐 · 在 Antigravity 内直接更新）**：点击 Sidecar Studio 侧边栏右上角**「检查更新」**按钮即可查看更新说明并一键升级重启；也可直接在 Antigravity 对话中发送*「帮我检查并更新 Sidecar Studio」*，或运行内置更新命令 `node ~/.gemini/config/plugins/antigravity-sidecar-studio/sidecars/studio/scripts/update.mjs --apply`。
-- **方式 B（手动更新）**：使用源码安装的进入仓库根目录执行 `git pull`，若依赖有变化再进 `sidecars/studio` 跑一次 `npm ci`；使用离线包的直接下载新版压缩包覆盖解压即可。
-- **卸载**：在 Antigravity 插件管理中禁用或卸载，并删除 `~/.gemini/config/plugins/antigravity-sidecar-studio` 文件夹。
+- **方式 A（推荐 · 在 Antigravity 内直接更新）**：点击 Sidecar View 侧边栏右上角**「检查更新」**按钮即可查看更新说明并一键升级重启；也可直接在 Antigravity 对话中发送*「帮我检查并更新 Sidecar View」*，或运行内置更新命令 `node ~/.gemini/config/plugins/sidecar-view/sidecars/view/scripts/update.mjs --apply`。
+- **方式 B（手动更新）**：使用源码安装的进入仓库根目录执行 `git pull`，若依赖有变化再进 `sidecars/view` 跑一次 `npm ci`；使用离线包的直接下载新版压缩包覆盖解压即可。
+- **卸载**：在 Antigravity 插件管理中禁用或卸载，并删除 `~/.gemini/config/plugins/sidecar-view` 文件夹。
 
 </details>
 

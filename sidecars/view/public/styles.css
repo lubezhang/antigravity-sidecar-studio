@@ -875,8 +875,19 @@ input::placeholder, textarea::placeholder {
   animation: wsLocatePulse 1.4s ease-out forwards;
 }
 
-.ws-tree-row.is-ignored {
+.ws-tree-row.is-ignored,
+.ws-tree-row.is-gitignored {
   opacity: 0.56;
+  color: var(--ws-muted);
+}
+
+.ws-tree-row.is-gitignored .ws-tree-icon {
+  filter: grayscale(0.65);
+}
+
+.ws-tree-row.is-gitignored:hover,
+.ws-tree-row.is-gitignored.is-active {
+  opacity: 0.78;
 }
 
 .ws-tree-arrow {

@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync, watch } from 'node:fs';
 import { extname, join, relative } from 'node:path';
+import { createGitignoreMatcher } from './gitignore.mjs';
 import { isUnderRoot, localPathToUri, normalizeCase } from './security.mjs';
 
 export const DEFAULT_IGNORED_NAMES = new Set([
@@ -67,6 +68,7 @@ export function listDirectory(rootPath, dirPath, { showIgnored = false } = {}) {
   try {
     rootReal = realpathSync(rootPath);
   } catch {}
+  const gitignore = createGitignoreMatcher(rootReal);
   const entries = readdirSync(dirPath, { withFileTypes: true });
   const items = [];
   for (const entry of entries) {
@@ -97,6 +99,7 @@ export function listDirectory(rootPath, dirPath, { showIgnored = false } = {}) {
 
     const relPath = relative(rootPath, fullPath).replace(/\\/g, '/');
     const ext = isDir ? '' : extname(entry.name).toLowerCase();
+    const gitIgnored = gitignore.isIgnored(relPath, isDir);
     items.push({
       name: entry.name,
       path: fullPath,
@@ -108,6 +111,7 @@ export function listDirectory(rootPath, dirPath, { showIgnored = false } = {}) {
       mtimeMs,
       uri: localPathToUri(fullPath),
       ignored,
+      gitIgnored,
     });
   }
   items.sort(sortEntries);
@@ -149,6 +153,7 @@ export function searchWorkspace(
   try {
     rootReal = realpathSync(rootPath);
   } catch {}
+  const gitignore = createGitignoreMatcher(rootReal);
 
   const matches = [];
   const queue = [rootPath];
@@ -216,6 +221,7 @@ export function searchWorkspace(
           mtimeMs,
           uri: localPathToUri(fullPath),
           ignored,
+          gitIgnored: gitignore.isIgnored(relPath, isDir),
         });
       }
 

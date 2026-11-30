@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none';">
-  <title>Sidecar Studio</title>
+  <title>Sidecar View</title>
   <script src="/preload.js"></script>
   <script>
     (function () {
@@ -14,7 +14,7 @@
           var box = document.getElementById('wsStartupError');
           var txt = document.getElementById('wsStartupErrorText');
           if (!box || !txt) return;
-          txt.textContent = 'Sidecar Studio 脚本错误: ' + msg;
+          txt.textContent = 'Sidecar View 脚本错误: ' + msg;
           box.classList.remove('is-hidden');
         } catch (_) {}
       }
@@ -114,7 +114,7 @@
         <button id="appearanceBtn" class="ws-icon-btn ws-appearance-btn" type="button" title="切换工作台外观风格" aria-label="外观风格" aria-controls="appearancePopover" aria-haspopup="dialog" aria-expanded="false">
           <span class="ws-chip-icon" data-ws-icon="ui-appearance" data-size="14"></span>
         </button>
-        <button id="updateCenterBtn" class="ws-icon-btn ws-update-btn" type="button" title="检查 Sidecar Studio 更新" aria-label="检查更新" aria-haspopup="dialog" aria-expanded="false">
+        <button id="updateCenterBtn" class="ws-icon-btn ws-update-btn" type="button" title="检查 Sidecar View 更新" aria-label="检查更新" aria-haspopup="dialog" aria-expanded="false">
           <span class="ws-chip-icon" data-ws-icon="ui-update" data-size="14"></span>
           <span id="updateDot" class="ws-update-dot is-hidden" aria-hidden="true"></span>
         </button>
@@ -224,7 +224,7 @@
         <div id="previewStage" class="ws-preview-stage">
           <div id="previewEmptyState" class="ws-empty-welcome">
             <div class="ws-empty-hero" data-ws-icon="hero-workspace" data-size="52"></div>
-            <h3>Sidecar Studio 三合一工作台</h3>
+            <h3>Sidecar View 三合一工作台</h3>
             <p>从左侧文件树或上方文档标签栏点击任意文件即可实时高保真预览：<br>Word (<code>.docx</code>) · Excel (<code>.xlsx/.xls/.csv</code>) · PPT (<code>.pptx</code>) · PDF · Markdown · 图片 · 视频 (<code>.mp4</code>) · 代码</p>
             <div id="welcomeRecentDocs" class="ws-welcome-recents"></div>
           </div>
@@ -421,7 +421,7 @@
         <div class="ws-modal-header">
           <h4 id="updateModalTitle">
             <span data-ws-icon="ui-update" data-size="15"></span>
-            <span>Sidecar Studio 更新</span>
+            <span>Sidecar View 更新</span>
             <span id="updateCurrentBadge" class="ws-update-ver-pill">v—</span>
           </h4>
           <button id="updateModalClose" class="ws-icon-btn ws-btn-sm" type="button" aria-label="关闭">&times;</button>
@@ -458,7 +458,7 @@
               <div id="updateProgressFill" class="ws-update-progress-fill" style="width:0%"></div>
             </div>
             <div class="ws-update-progress-actions is-hidden" id="updateReconnectRow">
-              <button id="updateReconnectBtn" class="ws-btn-ghost" type="button">重新连接 Sidecar Studio</button>
+              <button id="updateReconnectBtn" class="ws-btn-ghost" type="button">重新连接 Sidecar View</button>
             </div>
           </div>
 

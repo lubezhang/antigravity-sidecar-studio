@@ -1,6 +1,6 @@
 # Dependencies
 node_modules/
-sidecars/studio/node_modules/
+sidecars/view/node_modules/
 
 # OS & Editor junk
 .DS_Store

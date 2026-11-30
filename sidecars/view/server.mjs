@@ -32,6 +32,7 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 
+import { DevReloader, shouldEnableDevReload } from './lib/dev-reload.mjs';
 import { OfficeConverter } from './lib/office-converter.mjs';
 import {
   CONV_ID_RE,
@@ -41,6 +42,7 @@ import {
   SecurityManager,
 } from './lib/security.mjs';
 import {
+  createDynamicPublicFileHandler,
   createDynamicVendorDirHandler,
   getVendorManifest,
   registerAllStaticAssets,
@@ -210,6 +212,9 @@ export function createStudioServer({
   updaterOptions,
   prepareForSelfUpdate,
   onRestart,
+  devReload = false,
+  devReloadDebounceMs = 120,
+  onDevBackendChange,
 } = {}) {
   const app = new SidecarApp();
   const security = new SecurityManager();
@@ -222,14 +227,23 @@ export function createStudioServer({
   const bootId = randomBytes(8).toString('hex');
   const resolvedPluginRoot = resolve(pluginRoot || join(studioDir, '..', '..'));
   const resolvedDataDir = resolve(
-    dataDir || (cacheDir ? join(dirname(cacheDir), 'updater-data') : join(tmpdir(), 'sidecar-studio-data'))
+    dataDir || (cacheDir ? join(dirname(cacheDir), 'updater-data') : join(tmpdir(), 'sidecar-view-data'))
   );
+  const devReloader = new DevReloader({
+    studioDir,
+    pluginRoot: resolvedPluginRoot,
+    bootId,
+    enabled: Boolean(devReload),
+    debounceMs: devReloadDebounceMs,
+    onBackendChange: onDevBackendChange,
+  });
   const updater = new PluginUpdater({
     pluginRoot: resolvedPluginRoot,
     studioDir,
     dataDir: resolvedDataDir,
     bootId,
     prepareForSelfUpdate: async () => {
+      devReloader.close();
       watcher.closeAll();
       if (prepareForSelfUpdate) await prepareForSelfUpdate();
     },
@@ -241,10 +255,15 @@ export function createStudioServer({
   const staticInfo = registerAllStaticAssets(app, ResponseClass, studioDir);
   const dynamicVendorDirHandler =
     staticInfo.missingVendorDirs.length > 0 ? createDynamicVendorDirHandler(studioDir) : null;
+  const dynamicPublicFileHandler = devReloader.isEnabled()
+    ? createDynamicPublicFileHandler(studioDir)
+    : null;
 
   const origRun = app.run.bind(app);
+  let activeHttpServer = null;
   app.run = async () => {
     const httpServer = await origRun();
+    activeHttpServer = httpServer;
     const existingListeners = httpServer.listeners('request').slice();
     httpServer.removeAllListeners('request');
     httpServer.on('request', (req, res) => {
@@ -340,6 +359,18 @@ export function createStudioServer({
             else pipeFile({ start, end });
             return;
           }
+          if (parsedUrl.pathname === '/api/dev/events') {
+            if (req.method === 'GET' && devReloader.handleSseRequest(req, res)) {
+              return;
+            }
+            res.writeHead(404, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+            });
+            res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ success: false, error: 'Dev reload disabled' }));
+            return;
+          }
           if (dynamicVendorDirHandler && parsedUrl.pathname.startsWith('/vendor/pdfjs/')) {
             const vendorRes = dynamicVendorDirHandler(parsedUrl.pathname);
             if (vendorRes) {
@@ -348,6 +379,24 @@ export function createStudioServer({
                 ...vendorRes.headers,
               });
               res.end(req.method === 'HEAD' ? undefined : vendorRes.body);
+              return;
+            }
+          }
+          if (
+            dynamicPublicFileHandler &&
+            !parsedUrl.pathname.startsWith('/api/') &&
+            !parsedUrl.pathname.startsWith('/vendor/') &&
+            !parsedUrl.pathname.startsWith('/_sidecar/') &&
+            parsedUrl.pathname !== '/preload.js' &&
+            !staticInfo.registeredPublicRoutes.has(parsedUrl.pathname)
+          ) {
+            const pubRes = dynamicPublicFileHandler(parsedUrl.pathname);
+            if (pubRes) {
+              res.writeHead(pubRes.status, {
+                'Content-Type': pubRes.contentType,
+                ...pubRes.headers,
+              });
+              res.end(req.method === 'HEAD' ? undefined : pubRes.body);
               return;
             }
           }
@@ -405,6 +454,7 @@ export function createStudioServer({
         listener.call(httpServer, sdkRequest, res);
       }
     });
+    devReloader.start();
     return httpServer;
   };
 
@@ -445,6 +495,7 @@ export function createStudioServer({
         vendorReady: missingVendorAssets.length === 0,
         missingVendorCount: missingVendorAssets.length,
         missingVendorAssets,
+        devReload: devReloader.isEnabled(),
       });
     },
     'GET'
@@ -1276,9 +1327,20 @@ export function createStudioServer({
     updater,
     uiPrefs,
     staticInfo,
+    devReloader,
     close: async () => {
+      devReloader.close();
       watcher.closeAll();
-      await app.close();
+      // 主动关闭 HTTP keep-alive 与活跃连接，避免 httpServer.close() 因网关长连接挂起
+      try {
+        activeHttpServer?.closeIdleConnections?.();
+        activeHttpServer?.closeAllConnections?.();
+      } catch {}
+      await Promise.race([
+        app.close().catch(() => {}),
+        new Promise((r) => setTimeout(r, 1500).unref?.()),
+      ]);
+      activeHttpServer = null;
     },
   };
 }
@@ -1309,7 +1371,7 @@ async function runSelfTests() {
   const replyVideo = join(wsDir, 'reply.mp4');
   const videoBytes = Buffer.from(Array.from({ length: 64 }, (_, i) => i));
   const ignoredFile = join(ignoredDir, 'secret.js');
-  writeFileSync(sampleMd, '# Hello Sidecar Studio\n', 'utf8');
+  writeFileSync(sampleMd, '# Hello Sidecar View\n', 'utf8');
   writeFileSync(sampleDoc, Buffer.from('PK\x03\x04dummy-docx'));
   writeFileSync(sampleVideo, videoBytes);
   writeFileSync(replyVideo, videoBytes);
@@ -1925,10 +1987,76 @@ async function runSelfTests() {
     const searchJson = await rSearch.json();
     assert.equal(searchJson.items[0].name, 'report.docx');
 
+    // 5b. .gitignore 灰显标记（含通配符、目录规则、反选、父目录继承、嵌套 .gitignore 与缓存失效）
+    const gitignoreFile = join(wsDir, '.gitignore');
+    const tmpSubDir = join(wsDir, 'tmp-out');
+    const nestedDir = join(wsDir, 'nested');
+    mkdirSync(tmpSubDir, { recursive: true });
+    mkdirSync(nestedDir, { recursive: true });
+    writeFileSync(
+      gitignoreFile,
+      '# comment\n*.log\n!keep.log\ntmp-out/\n/root-only.txt\n',
+      'utf8'
+    );
+    writeFileSync(join(wsDir, 'debug.log'), 'log', 'utf8');
+    writeFileSync(join(wsDir, 'keep.log'), 'keep', 'utf8');
+    writeFileSync(join(wsDir, 'root-only.txt'), 'secret', 'utf8');
+    writeFileSync(join(tmpSubDir, 'child.txt'), 'inside ignored dir', 'utf8');
+    writeFileSync(join(nestedDir, 'root-only.txt'), 'not root', 'utf8');
+    writeFileSync(join(nestedDir, '.gitignore'), '*.bak\n', 'utf8');
+    writeFileSync(join(nestedDir, 'old.bak'), 'bak', 'utf8');
+
+    const rGitTree = await fetch(
+      `${base}/api/workspace/tree?root=${encodeURIComponent(wsDir)}&showIgnored=0`
+    );
+    assert.equal(rGitTree.status, 200);
+    const gitTreeItems = (await rGitTree.json()).items;
+    const byName = new Map(gitTreeItems.map((i) => [i.name, i]));
+    assert.equal(byName.get('README.md')?.gitIgnored, false);
+    assert.equal(byName.get('debug.log')?.gitIgnored, true, '*.log must be marked gitIgnored while still visible');
+    assert.equal(byName.get('keep.log')?.gitIgnored, false, '!keep.log negation must clear gitIgnored');
+    assert.equal(byName.get('tmp-out')?.gitIgnored, true, 'tmp-out/ directory must be marked gitIgnored');
+    assert.equal(byName.get('root-only.txt')?.gitIgnored, true, '/root-only.txt must match at root');
+
+    // 展开被忽略目录，其子文件应继承 gitIgnored=true
+    const rTmpSubTree = await fetch(
+      `${base}/api/workspace/tree?root=${encodeURIComponent(wsDir)}&dir=${encodeURIComponent(tmpSubDir)}&showIgnored=0`
+    );
+    assert.equal(rTmpSubTree.status, 200);
+    const tmpSubItems = (await rTmpSubTree.json()).items;
+    assert.equal(tmpSubItems.find((i) => i.name === 'child.txt')?.gitIgnored, true);
+
+    // 嵌套子目录规则与锚定规则互不误伤
+    const rNestedTree = await fetch(
+      `${base}/api/workspace/tree?root=${encodeURIComponent(wsDir)}&dir=${encodeURIComponent(nestedDir)}&showIgnored=0`
+    );
+    assert.equal(rNestedTree.status, 200);
+    const nestedItems = (await rNestedTree.json()).items;
+    assert.equal(nestedItems.find((i) => i.name === 'root-only.txt')?.gitIgnored, false);
+    assert.equal(nestedItems.find((i) => i.name === 'old.bak')?.gitIgnored, true);
+
+    // 搜索结果同步返回 gitIgnored
+    const rGitSearch = await fetch(
+      `${base}/api/workspace/search?root=${encodeURIComponent(wsDir)}&q=debug.log`
+    );
+    assert.equal(rGitSearch.status, 200);
+    const gitSearchJson = await rGitSearch.json();
+    assert.equal(gitSearchJson.items.find((i) => i.name === 'debug.log')?.gitIgnored, true);
+
+    // 修改 .gitignore 后缓存自动失效并即时反映
+    writeFileSync(gitignoreFile, '# cleared\n', 'utf8');
+    utimesSync(gitignoreFile, new Date(Date.now() + 2000), new Date(Date.now() + 2000));
+    const rGitTreeAfter = await fetch(
+      `${base}/api/workspace/tree?root=${encodeURIComponent(wsDir)}&showIgnored=0`
+    );
+    assert.equal(rGitTreeAfter.status, 200);
+    const afterItems = (await rGitTreeAfter.json()).items;
+    assert.equal(afterItems.find((i) => i.name === 'debug.log')?.gitIgnored, false);
+
     // 6. Raw file & path traversal rejection
     const rRawOk = await fetch(`${base}/api/file/raw?path=${encodeURIComponent(sampleMd)}`);
     assert.equal(rRawOk.status, 200);
-    assert.equal(await rRawOk.text(), '# Hello Sidecar Studio\n');
+    assert.equal(await rRawOk.text(), '# Hello Sidecar View\n');
 
     const escapePath = join(wsDir, '..', 'outside.txt');
     writeFileSync(escapePath, 'nope', 'utf8');
@@ -2773,6 +2901,7 @@ async function runSelfTests() {
     }
 
     await runUpdaterSelfTests({ SidecarApp, ResponseClass });
+    await runDevReloadSelfTests({ SidecarApp, ResponseClass, defaultBase: base });
 
     testSummary = `staticRoutes=${studio.staticInfo.count}, xlsx=${XLSX.version}, converters=${JSON.stringify(healthJson.converters)}`;
   } finally {
@@ -2780,7 +2909,7 @@ async function runSelfTests() {
     rmSync(tmpRoot, { recursive: true, force: true });
   }
   assert.equal(existsSync(prefsPath), false, 'test cleanup removes the UI preferences file');
-  console.log(`[antigravity-sidecar-studio --test] ALL PASSED (${testSummary})`);
+  console.log(`[sidecar-view --test] ALL PASSED (${testSummary})`);
 }
 
 function buildTestZipBuffer(entries) {
@@ -2842,16 +2971,16 @@ function buildTestZipBuffer(entries) {
 }
 
 function makeFakePluginEntries({ version, serverBody, readmeBody, lockBody, deflate = true }) {
-  const prefix = 'antigravity-sidecar-studio/';
+  const prefix = 'sidecar-view/';
   return [
     { name: prefix, data: '' },
     {
       name: `${prefix}plugin.json`,
       data: JSON.stringify(
         {
-          name: 'antigravity-sidecar-studio',
+          name: 'sidecar-view',
           version,
-          repository: 'https://github.com/burnerous/antigravity-sidecar-studio',
+          repository: 'https://github.com/burnerous/sidecar-view',
         },
         null,
         2
@@ -2862,29 +2991,29 @@ function makeFakePluginEntries({ version, serverBody, readmeBody, lockBody, defl
     { name: `${prefix}README.md`, data: readmeBody || `# v${version}\n`, deflate },
     { name: `${prefix}assets/logo.svg`, data: '<svg></svg>', deflate },
     { name: `${prefix}rules/AGENTS.md`, data: '# Rules\n', deflate },
-    { name: `${prefix}skills/sidecar-studio/SKILL.md`, data: '# Skill\n', deflate },
-    { name: `${prefix}sidecars/studio/sidecar.json`, data: '{"has_web_ui":true}', deflate },
+    { name: `${prefix}skills/sidecar-view/SKILL.md`, data: '# Skill\n', deflate },
+    { name: `${prefix}sidecars/view/sidecar.json`, data: '{"has_web_ui":true}', deflate },
     {
-      name: `${prefix}sidecars/studio/package.json`,
-      data: JSON.stringify({ name: 'antigravity-sidecar-studio', version }),
+      name: `${prefix}sidecars/view/package.json`,
+      data: JSON.stringify({ name: 'sidecar-view', version }),
       deflate,
     },
     {
-      name: `${prefix}sidecars/studio/package-lock.json`,
+      name: `${prefix}sidecars/view/package-lock.json`,
       data: lockBody || '{"lockfileVersion":3}',
       deflate,
     },
-    { name: `${prefix}sidecars/studio/lib/helper.mjs`, data: `export const v = '${version}';\n`, deflate },
-    { name: `${prefix}sidecars/studio/public/index.html`, data: '<html></html>', deflate },
-    { name: `${prefix}sidecars/studio/public/app.js`, data: `console.log('${version}');\n`, deflate },
-    { name: `${prefix}sidecars/studio/scripts/update.mjs`, data: '// cli\n', deflate },
+    { name: `${prefix}sidecars/view/lib/helper.mjs`, data: `export const v = '${version}';\n`, deflate },
+    { name: `${prefix}sidecars/view/public/index.html`, data: '<html></html>', deflate },
+    { name: `${prefix}sidecars/view/public/app.js`, data: `console.log('${version}');\n`, deflate },
+    { name: `${prefix}sidecars/view/scripts/update.mjs`, data: '// cli\n', deflate },
     {
-      name: `${prefix}sidecars/studio/node_modules/xlsx/dist/xlsx.full.min.js`,
+      name: `${prefix}sidecars/view/node_modules/xlsx/dist/xlsx.full.min.js`,
       data: '// xlsx mock\n',
       deflate,
     },
     {
-      name: `${prefix}sidecars/studio/server.mjs`,
+      name: `${prefix}sidecars/view/server.mjs`,
       data: serverBody || `export const version = '${version}';\n`,
       deflate,
     },
@@ -2893,7 +3022,7 @@ function makeFakePluginEntries({ version, serverBody, readmeBody, lockBody, defl
 
 function seedPluginDir(rootDir, opts) {
   for (const e of makeFakePluginEntries(opts)) {
-    const rel = e.name.replace(/^antigravity-sidecar-studio\//, '');
+    const rel = e.name.replace(/^sidecar-view\//, '');
     if (!rel) continue;
     const target = join(rootDir, rel);
     if (rel.endsWith('/')) {
@@ -2923,7 +3052,7 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
 
   const mockServer = createHttpServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (url.pathname === '/repos/burnerous/antigravity-sidecar-studio/releases/latest') {
+    if (url.pathname === '/repos/burnerous/sidecar-view/releases/latest') {
       apiCalls += 1;
       if (mockMode === 'rate-limit-403') {
         res.writeHead(403, { 'Content-Type': 'application/json' });
@@ -2934,34 +3063,34 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
       res.end(
         JSON.stringify({
           tag_name: 'v9.9.9',
-          name: 'Sidecar Studio v9.9.9',
+          name: 'Sidecar View v9.9.9',
           published_at: '2026-11-25T12:00:00Z',
-          html_url: `http://127.0.0.1:${mockPort}/burnerous/antigravity-sidecar-studio/releases/tag/v9.9.9`,
+          html_url: `http://127.0.0.1:${mockPort}/burnerous/sidecar-view/releases/tag/v9.9.9`,
           body:
-            `## Sidecar Studio v9.9.9\n\n### 📝 更新内容\n\n- 新增应用内自动更新\n\n---\n` +
+            `## Sidecar View v9.9.9\n\n### 📝 更新内容\n\n- 新增应用内自动更新\n\n---\n` +
             (currentBodySha256 ? `- **SHA-256**：\`${currentBodySha256}\`\n` : ''),
           assets: [
             {
-              name: 'antigravity-sidecar-studio-v9.9.9-offline.zip',
+              name: 'sidecar-view-v9.9.9-offline.zip',
               size: currentZipBuf.length,
               digest: currentDigestSha256 ? `sha256:${currentDigestSha256}` : '',
-              browser_download_url: `http://127.0.0.1:${mockPort}/burnerous/antigravity-sidecar-studio/releases/download/v9.9.9/antigravity-sidecar-studio-v9.9.9-offline.zip`,
+              browser_download_url: `http://127.0.0.1:${mockPort}/burnerous/sidecar-view/releases/download/v9.9.9/sidecar-view-v9.9.9-offline.zip`,
             },
           ],
         })
       );
       return;
     }
-    if (url.pathname === '/burnerous/antigravity-sidecar-studio/releases/latest') {
+    if (url.pathname === '/burnerous/sidecar-view/releases/latest') {
       res.writeHead(302, {
-        Location: `http://127.0.0.1:${mockPort}/burnerous/antigravity-sidecar-studio/releases/tag/v9.9.9`,
+        Location: `http://127.0.0.1:${mockPort}/burnerous/sidecar-view/releases/tag/v9.9.9`,
       });
       res.end();
       return;
     }
     if (
       url.pathname ===
-      '/burnerous/antigravity-sidecar-studio/releases/download/v9.9.9/antigravity-sidecar-studio-v9.9.9-offline.zip'
+      '/burnerous/sidecar-view/releases/download/v9.9.9/sidecar-view-v9.9.9-offline.zip'
     ) {
       res.writeHead(200, {
         'Content-Type': 'application/zip',
@@ -2972,10 +3101,10 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
     }
     if (
       url.pathname ===
-      '/burnerous/antigravity-sidecar-studio/releases/download/v9.9.9/SHA256SUMS.txt'
+      '/burnerous/sidecar-view/releases/download/v9.9.9/SHA256SUMS.txt'
     ) {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end(`${currentSumsSha256}  antigravity-sidecar-studio-v9.9.9-offline.zip\n`);
+      res.end(`${currentSumsSha256}  sidecar-view-v9.9.9-offline.zip\n`);
       return;
     }
     res.writeHead(404);
@@ -2991,7 +3120,7 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
     const slipZip = join(tmpUpdRoot, 'slip.zip');
     writeFileSync(
       slipZip,
-      buildTestZipBuffer([{ name: 'antigravity-sidecar-studio/../../evil.txt', data: 'bad' }])
+      buildTestZipBuffer([{ name: 'sidecar-view/../../evil.txt', data: 'bad' }])
     );
     assert.throws(
       () => extractZipSafely(slipZip, join(tmpUpdRoot, 'slip-out')),
@@ -3003,7 +3132,7 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
     const pluginCopy = join(tmpUpdRoot, 'plugin-offline');
     const sharedLock = '{"lockfileVersion":3,"packages":{"xlsx":"0.20.3"}}';
     seedPluginDir(pluginCopy, { version: '1.3.0', lockBody: sharedLock });
-    const nmSentinel = join(pluginCopy, 'sidecars', 'studio', 'node_modules', '.keep-sentinel');
+    const nmSentinel = join(pluginCopy, 'sidecars', 'view', 'node_modules', '.keep-sentinel');
     writeFileSync(nmSentinel, 'keep-me', 'utf8');
 
     currentZipBuf = buildTestZipBuffer(
@@ -3028,7 +3157,7 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
       Response: ResponseClass,
       appDataDir: join(tmpUpdRoot, 'appdata'),
       cacheDir: join(tmpUpdRoot, 'cache'),
-      studioDir: join(pluginCopy, 'sidecars', 'studio'),
+      studioDir: join(pluginCopy, 'sidecars', 'view'),
       pluginRoot: pluginCopy,
       dataDir: updaterDataDir,
       prepareForSelfUpdate: () => {
@@ -3089,7 +3218,7 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
       currentSumsSha256 = '';
       const noShaUpdater = new PluginUpdater({
         pluginRoot: pluginCopy,
-        studioDir: join(pluginCopy, 'sidecars', 'studio'),
+        studioDir: join(pluginCopy, 'sidecars', 'view'),
         dataDir: join(tmpUpdRoot, 'nosha-data'),
         apiBaseUrl: mockBase,
         webBaseUrl: mockBase,
@@ -3107,7 +3236,7 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
       // SHA-256 mismatch rejects update & leaves plugin untouched
       const badUpdater = new PluginUpdater({
         pluginRoot: pluginCopy,
-        studioDir: join(pluginCopy, 'sidecars', 'studio'),
+        studioDir: join(pluginCopy, 'sidecars', 'view'),
         dataDir: join(tmpUpdRoot, 'badsha-data'),
         apiBaseUrl: mockBase,
         webBaseUrl: mockBase,
@@ -3171,7 +3300,7 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
 
       const postRestartUpdater = new PluginUpdater({
         pluginRoot: pluginCopy,
-        studioDir: join(pluginCopy, 'sidecars', 'studio'),
+        studioDir: join(pluginCopy, 'sidecars', 'view'),
         dataDir: updaterDataDir,
       });
       assert.equal(postRestartUpdater.getStatus().justUpdated, true);
@@ -3187,7 +3316,7 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
     let cliOut = '';
     const cliCode = await runUpdateCli(['--check', '--force', '--json'], {
       pluginRoot: cliCheckPlugin,
-      studioDir: join(cliCheckPlugin, 'sidecars', 'studio'),
+      studioDir: join(cliCheckPlugin, 'sidecars', 'view'),
       dataDir: join(tmpUpdRoot, 'cli-data'),
       apiBaseUrl: mockBase,
       webBaseUrl: mockBase,
@@ -3214,7 +3343,7 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
     const bareOrigin = join(tmpUpdRoot, 'origin.git');
     const seedWork = join(tmpUpdRoot, 'git-seed');
     const gitClone = join(tmpUpdRoot, 'git-clone');
-    execFileSync('git', ['init', '--bare', bareOrigin], { windowsHide: true });
+    execFileSync('git', ['init', '--bare', '-b', 'main', bareOrigin], { windowsHide: true });
     mkdirSync(seedWork, { recursive: true });
     execFileSync('git', ['init', '-b', 'main'], { cwd: seedWork, windowsHide: true });
     execFileSync('git', ['config', 'user.name', 'Test'], { cwd: seedWork, windowsHide: true });
@@ -3223,7 +3352,7 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
       windowsHide: true,
     });
     seedPluginDir(seedWork, { version: '1.3.0', lockBody: sharedLock });
-    execFileSync('git', ['add', '-A'], { cwd: seedWork, windowsHide: true });
+    execFileSync('git', ['add', '-f', '-A'], { cwd: seedWork, windowsHide: true });
     execFileSync('git', ['commit', '-m', 'init v1.3.0'], { cwd: seedWork, windowsHide: true });
     execFileSync('git', ['remote', 'add', 'origin', bareOrigin], { cwd: seedWork, windowsHide: true });
     execFileSync('git', ['push', '-u', 'origin', 'main'], { cwd: seedWork, windowsHide: true });
@@ -3237,14 +3366,14 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
 
     // Advance origin to v9.9.9
     seedPluginDir(seedWork, { version: '9.9.9', lockBody: sharedLock, readmeBody: '# Git v9.9.9\n' });
-    execFileSync('git', ['add', '-A'], { cwd: seedWork, windowsHide: true });
+    execFileSync('git', ['add', '-f', '-A'], { cwd: seedWork, windowsHide: true });
     execFileSync('git', ['commit', '-m', 'release v9.9.9'], { cwd: seedWork, windowsHide: true });
     execFileSync('git', ['push', 'origin', 'main'], { cwd: seedWork, windowsHide: true });
 
     let gitRestarted = 0;
     const gitUpdater = new PluginUpdater({
       pluginRoot: gitClone,
-      studioDir: join(gitClone, 'sidecars', 'studio'),
+      studioDir: join(gitClone, 'sidecars', 'view'),
       dataDir: join(tmpUpdRoot, 'git-data'),
       apiBaseUrl: mockBase,
       webBaseUrl: mockBase,
@@ -3280,15 +3409,189 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
   }
 }
 
-const isMain =
-  process.argv[1] && resolve(process.argv[1]).toLowerCase() === __filename.toLowerCase();
+async function runDevReloadSelfTests({ SidecarApp, ResponseClass, defaultBase }) {
+  // 1. shouldEnableDevReload 判定优先级测试
+  const tmpDevRoot = mkdtempSync(join(tmpdir(), 'ws-dev-reload-test-'));
+  const devPluginRoot = join(tmpDevRoot, 'plugin');
+  const devStudioDir = join(devPluginRoot, 'sidecars', 'view');
+  const devPublicDir = join(devStudioDir, 'public');
+  const devLibDir = join(devStudioDir, 'lib');
+  const devScriptsDir = join(devStudioDir, 'scripts');
+  mkdirSync(devPublicDir, { recursive: true });
+  mkdirSync(devLibDir, { recursive: true });
+  mkdirSync(devScriptsDir, { recursive: true });
+  writeFileSync(join(devPublicDir, 'index.html'), '<!doctype html><html></html>', 'utf8');
+  writeFileSync(join(devPublicDir, 'styles.css'), 'body { color: #fff; }\n', 'utf8');
+  writeFileSync(join(devPublicDir, 'app.js'), 'console.log("v1");\n', 'utf8');
+  writeFileSync(join(devPublicDir, 'icons.js'), '', 'utf8');
+  writeFileSync(join(devPublicDir, 'trajectory-view.js'), '', 'utf8');
+  writeFileSync(join(devStudioDir, 'server.mjs'), '// mock server\n', 'utf8');
+  writeFileSync(join(devLibDir, 'sample.mjs'), 'export const x = 1;\n', 'utf8');
+
+  assert.equal(shouldEnableDevReload({ pluginRoot: devPluginRoot, env: {} }), false);
+  mkdirSync(join(devPluginRoot, '.git'), { recursive: true });
+  assert.equal(shouldEnableDevReload({ pluginRoot: devPluginRoot, env: {} }), true);
+  assert.equal(shouldEnableDevReload({ pluginRoot: devPluginRoot, env: { SIDECAR_DEV_RELOAD: '0' } }), false);
+  assert.equal(shouldEnableDevReload({ pluginRoot: tmpDevRoot, env: { SIDECAR_DEV_RELOAD: '1' } }), true);
+  assert.equal(shouldEnableDevReload({ pluginRoot: devPluginRoot, env: { SIDECAR_DEV_RELOAD: '1' }, explicit: false }), false);
+
+  // 2. 默认关闭时 /api/dev/events 应返回 404，/api/health devReload=false
+  const rDefaultHealth = await fetch(`${defaultBase}/api/health`);
+  const defaultHealthJson = await rDefaultHealth.json();
+  assert.equal(defaultHealthJson.devReload, false, 'default server should disable devReload');
+  const rDefaultEvents = await fetch(`${defaultBase}/api/dev/events`);
+  assert.equal(rDefaultEvents.status, 404, 'disabled /api/dev/events should return 404');
+
+  // 3. 开启 devReload 时的完整端到端 SSE 推送 + 动态新增前端文件 + 后端重启通知
+  let backendChangeFile = '';
+  const devStudio = createStudioServer({
+    SidecarApp,
+    Response: ResponseClass,
+    appDataDir: join(tmpDevRoot, 'appdata'),
+    cacheDir: join(tmpDevRoot, 'cache'),
+    studioDir: devStudioDir,
+    pluginRoot: devPluginRoot,
+    dataDir: join(tmpDevRoot, 'data'),
+    devReload: true,
+    devReloadDebounceMs: 50,
+    onDevBackendChange: (relPath) => {
+      backendChangeFile = relPath;
+    },
+  });
+
+  const events = [];
+  let sseReq = null;
+  let sseEnded = false;
+  const waitForEvent = (predicate, timeoutMs = 4000) =>
+    new Promise((resolveWait, rejectWait) => {
+      const existing = events.find(predicate);
+      if (existing) return resolveWait(existing);
+      const startTs = Date.now();
+      const iv = setInterval(() => {
+        const hit = events.find(predicate);
+        if (hit) {
+          clearInterval(iv);
+          resolveWait(hit);
+        } else if (Date.now() - startTs > timeoutMs) {
+          clearInterval(iv);
+          rejectWait(new Error(`Timed out waiting for SSE event. Received: ${JSON.stringify(events)}`));
+        }
+      }, 25);
+    });
+
+  try {
+    const devServer = await devStudio.app.run();
+    const devPort = devServer.address().port;
+    const devBase = `http://127.0.0.1:${devPort}`;
+
+    const rHealth = await fetch(`${devBase}/api/health`);
+    assert.equal(rHealth.status, 200);
+    const healthData = await rHealth.json();
+    assert.equal(healthData.devReload, true, 'dev server /api/health must report devReload=true');
+
+    // 建立原生 HTTP SSE 连接
+    await new Promise((resolveConn, rejectConn) => {
+      let buf = '';
+      sseReq = httpRequest(
+        { host: '127.0.0.1', port: devPort, path: '/api/dev/events', method: 'GET' },
+        (res) => {
+          try {
+            assert.equal(res.statusCode, 200);
+            assert.match(String(res.headers['content-type'] || ''), /^text\/event-stream/);
+          } catch (e) {
+            return rejectConn(e);
+          }
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            buf += chunk;
+            let idx;
+            while ((idx = buf.indexOf('\n\n')) !== -1) {
+              const block = buf.slice(0, idx).trim();
+              buf = buf.slice(idx + 2);
+              if (!block || block.startsWith(':')) continue;
+              const dataLine = block.split('\n').find((l) => l.startsWith('data:'));
+              if (dataLine) {
+                try {
+                  events.push(JSON.parse(dataLine.slice(5).trim()));
+                } catch {}
+              }
+            }
+          });
+          res.on('end', () => {
+            sseEnded = true;
+          });
+          resolveConn();
+        }
+      );
+      sseReq.on('error', () => {});
+      sseReq.end();
+    });
+
+    const connected = await waitForEvent((e) => e.type === 'connected');
+    assert.equal(connected.bootId, healthData.bootId);
+    assert.equal(connected.devReload, true);
+
+    // 3a. 修改 CSS -> 应推送 css 热替换事件
+    writeFileSync(join(devPublicDir, 'styles.css'), 'body { color: #0ff; }\n', 'utf8');
+    const cssEv = await waitForEvent((e) => e.type === 'css' && e.path === '/styles.css');
+    assert.equal(cssEv.path, '/styles.css');
+
+    // 3b. 动态新建前端文件 -> 免重启返回 200 且推送 reload 事件
+    writeFileSync(join(devPublicDir, 'hot-new.js'), 'window.__hotNew = 42;\n', 'utf8');
+    const rNewFile = await fetch(`${devBase}/hot-new.js`);
+    assert.equal(rNewFile.status, 200, 'newly created public file must be served dynamically in dev mode');
+    assert.match(await rNewFile.text(), /__hotNew = 42/);
+    const jsEv = await waitForEvent((e) => e.type === 'reload' && e.path === '/hot-new.js');
+    assert.equal(jsEv.reason, 'frontend');
+
+    // 3c. 动态前端兜底必须阻止目录穿越
+    const rTraversal = await fetch(`${devBase}/%2e%2e/server.mjs`);
+    assert.equal(rTraversal.status, 404);
+
+    // 3d. 修改后端模块 -> 推送 restarting、关闭 SSE 并触发 onDevBackendChange
+    writeFileSync(join(devLibDir, 'sample.mjs'), 'export const x = 2;\n', 'utf8');
+    const restartEv = await waitForEvent((e) => e.type === 'restarting' && e.path === 'lib/sample.mjs');
+    assert.equal(restartEv.reason, 'backend');
+
+    await new Promise((resolveDone) => {
+      const startTs = Date.now();
+      const iv = setInterval(() => {
+        if (backendChangeFile && sseEnded) {
+          clearInterval(iv);
+          resolveDone();
+        } else if (Date.now() - startTs > 2000) {
+          clearInterval(iv);
+          resolveDone();
+        }
+      }, 25);
+    });
+    assert.equal(backendChangeFile, 'lib/sample.mjs', 'onDevBackendChange must receive changed backend path');
+    assert.equal(sseEnded, true, 'SSE stream must close cleanly on backend restart');
+  } finally {
+    try {
+      sseReq?.destroy();
+    } catch {}
+    await devStudio.close();
+    rmSync(tmpDevRoot, { recursive: true, force: true });
+  }
+}
+
+// 兼容通过符号链接（symlink）安装到插件目录时的主模块判定
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(resolve(process.argv[1])).toLowerCase() === realpathSync(__filename).toLowerCase();
+  } catch {
+    return resolve(process.argv[1]).toLowerCase() === __filename.toLowerCase();
+  }
+})();
 
 if (isMain) {
   if (process.argv.includes('--test')) {
     runSelfTests()
       .then(() => process.exit(0))
       .catch((err) => {
-        console.error('[antigravity-sidecar-studio --test] FAILED:', err);
+        console.error('[sidecar-view --test] FAILED:', err);
         process.exit(1);
       });
   } else {
@@ -3296,10 +3599,12 @@ if (isMain) {
     const execDataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
     const appDataDir = resolveAppDataDir();
     const cacheDir = join(
-      execDataDir || join(tmpdir(), 'sidecar-studio-cache'),
+      execDataDir || join(tmpdir(), 'sidecar-view-cache'),
       'cache',
       'office-pdf'
     );
+    const pluginRoot = resolve(join(__dirname, '..', '..'));
+    const devReloadEnabled = shouldEnableDevReload({ pluginRoot });
 
     if (execDataDir) {
       try {
@@ -3312,6 +3617,8 @@ if (isMain) {
 
     const watchTargets = [
       __filename,
+      join(__dirname, 'lib', 'dev-reload.mjs'),
+      join(__dirname, 'lib', 'gitignore.mjs'),
       join(__dirname, 'lib', 'security.mjs'),
       join(__dirname, 'lib', 'static-registry.mjs'),
       join(__dirname, 'lib', 'workspace.mjs'),
@@ -3320,13 +3627,18 @@ if (isMain) {
       join(__dirname, 'lib', 'ui-prefs.mjs'),
       join(__dirname, 'lib', 'updater.mjs'),
     ];
-    for (const f of watchTargets) {
-      if (existsSync(f)) {
-        watchFile(f, { interval: 2000 }, () => {
-          console.log(`[antigravity-sidecar-studio] source changed (${f}), exiting for host restart...`);
-          process.exit(0);
-        });
+    // 开发热更新启用时由 DevReloader 统一使用 fs.watch 快速监听全目录并先通知前端，未启用时保留轻量轮询兜底
+    if (!devReloadEnabled) {
+      for (const f of watchTargets) {
+        if (existsSync(f)) {
+          watchFile(f, { interval: 2000 }, () => {
+            console.log(`[sidecar-view] source changed (${f}), exiting for host restart...`);
+            process.exit(0);
+          });
+        }
       }
+    } else {
+      console.log(`[sidecar-view] dev hot-reload enabled (root: ${pluginRoot})`);
     }
 
     let studio = null;
@@ -3336,7 +3648,18 @@ if (isMain) {
       appDataDir,
       cacheDir,
       studioDir: __dirname,
-      dataDir: execDataDir || join(tmpdir(), 'sidecar-studio-data'),
+      pluginRoot,
+      dataDir: execDataDir || join(tmpdir(), 'sidecar-view-data'),
+      devReload: devReloadEnabled,
+      onDevBackendChange: async (relPath) => {
+        console.log(`[sidecar-view] backend changed (${relPath}), restarting...`);
+        const forceExit = setTimeout(() => process.exit(0), 2000);
+        forceExit.unref?.();
+        try {
+          if (studio) await studio.close();
+        } catch {}
+        process.exit(0);
+      },
       prepareForSelfUpdate: () => {
         for (const f of watchTargets) {
           try {

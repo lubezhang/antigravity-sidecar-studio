@@ -68,7 +68,7 @@ export class UiPrefsStore {
   #filePath;
 
   constructor({ dataDir } = {}) {
-    this.#dataDir = resolve(dataDir || join(tmpdir(), 'sidecar-studio-data'));
+    this.#dataDir = resolve(dataDir || join(tmpdir(), 'sidecar-view-data'));
     this.#filePath = join(this.#dataDir, 'ui-prefs.json');
   }
 

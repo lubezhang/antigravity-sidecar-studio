@@ -24,7 +24,7 @@ import { Readable } from 'node:stream';
 import tls from 'node:tls';
 import * as zlib from 'node:zlib';
 
-export const DEFAULT_REPO_SLUG = 'burnerous/antigravity-sidecar-studio';
+export const DEFAULT_REPO_SLUG = 'burnerous/sidecar-view';
 export const DEFAULT_ALLOWED_DOWNLOAD_HOSTS = [
   'github.com',
   'api.github.com',
@@ -436,7 +436,7 @@ export function extractZipSafely(
   zipPath,
   destDir,
   {
-    expectedRootPrefix = 'antigravity-sidecar-studio/',
+    expectedRootPrefix = 'sidecar-view/',
     maxEntries = MAX_ZIP_ENTRIES,
     maxTotalBytes = MAX_ZIP_TOTAL_BYTES,
   } = {}
@@ -744,8 +744,8 @@ export class PluginUpdater {
     npmCmdTimeoutMs = 120000,
   } = {}) {
     this.#pluginRoot = resolve(pluginRoot);
-    this.#studioDir = resolve(studioDir || join(this.#pluginRoot, 'sidecars', 'studio'));
-    this.#dataDir = resolve(dataDir || join(tmpdir(), 'antigravity-sidecar-studio-updater'));
+    this.#studioDir = resolve(studioDir || join(this.#pluginRoot, 'sidecars', 'view'));
+    this.#dataDir = resolve(dataDir || join(tmpdir(), 'sidecar-view-updater'));
     this.#statePath = join(this.#dataDir, 'updater-state.json');
     this.#workRoot = join(this.#dataDir, 'updater-work');
     this.#bootId = String(bootId || '');
@@ -826,7 +826,7 @@ export class PluginUpdater {
     try {
       return JSON.parse(readFileSync(pjPath, 'utf8'));
     } catch {
-      return { name: 'antigravity-sidecar-studio', version: '0.0.0' };
+      return { name: 'sidecar-view', version: '0.0.0' };
     }
   }
 
@@ -1029,7 +1029,7 @@ export class PluginUpdater {
         method: 'GET',
         headers: {
           Accept: 'application/vnd.github+json',
-          'User-Agent': `antigravity-sidecar-studio/${currentVersion}`,
+          'User-Agent': `sidecar-view/${currentVersion}`,
         },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       },
@@ -1055,7 +1055,7 @@ export class PluginUpdater {
 
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
     const zipAsset =
-      assets.find((a) => /^antigravity-sidecar-studio-.*-offline\.zip$/i.test(a?.name || '')) ||
+      assets.find((a) => /^sidecar-view-.*-offline\.zip$/i.test(a?.name || '')) ||
       assets.find((a) => /\.zip$/i.test(a?.name || ''));
 
     const digestRaw = typeof zipAsset?.digest === 'string' ? zipAsset.digest.trim() : '';
@@ -1093,7 +1093,7 @@ export class PluginUpdater {
       publishedAt: rel.published_at || '',
       releaseUrl: rel.html_url || `${this.#webBaseUrl}/${repoSlug}/releases/tag/${tagName}`,
       changelog: extractChangelog(rel.body),
-      assetName: zipAsset?.name || `antigravity-sidecar-studio-${tagName}-offline.zip`,
+      assetName: zipAsset?.name || `sidecar-view-${tagName}-offline.zip`,
       assetSize: Number(zipAsset?.size || 0),
       downloadUrl: zipAsset?.browser_download_url || '',
       sha256,
@@ -1109,7 +1109,7 @@ export class PluginUpdater {
         method: 'GET',
         redirect: 'manual',
         headers: {
-          'User-Agent': `antigravity-sidecar-studio/${currentVersion}`,
+          'User-Agent': `sidecar-view/${currentVersion}`,
         },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       },
@@ -1127,7 +1127,7 @@ export class PluginUpdater {
 
     const tagName = tagMatch[1];
     const version = normalizeVersion(tagName);
-    const assetName = `antigravity-sidecar-studio-${tagName}-offline.zip`;
+    const assetName = `sidecar-view-${tagName}-offline.zip`;
     const downloadUrl = `${this.#webBaseUrl}/${repoSlug}/releases/download/${tagName}/${assetName}`;
     const releaseUrl = `${this.#webBaseUrl}/${repoSlug}/releases/tag/${tagName}`;
 
@@ -1143,7 +1143,7 @@ export class PluginUpdater {
     return {
       tagName,
       version,
-      name: `Sidecar Studio ${tagName}`,
+      name: `Sidecar View ${tagName}`,
       publishedAt: '',
       releaseUrl,
       changelog: `检测到新版本 ${tagName}（当前通过备用通道获取，完整更新日志请查看 GitHub Release 页面）。`,
@@ -1234,7 +1234,7 @@ export class PluginUpdater {
       timeoutMs: DOWNLOAD_TIMEOUT_MS,
       extraHosts,
       headers: {
-        'User-Agent': `antigravity-sidecar-studio/${job.fromVersion}`,
+        'User-Agent': `sidecar-view/${job.fromVersion}`,
       },
     });
 
@@ -1292,11 +1292,11 @@ export class PluginUpdater {
   #validateStagedPlugin(stageDir, expectedVersion) {
     const required = [
       'plugin.json',
-      join('sidecars', 'studio', 'server.mjs'),
-      join('sidecars', 'studio', 'sidecar.json'),
-      join('sidecars', 'studio', 'public', 'index.html'),
-      join('sidecars', 'studio', 'public', 'app.js'),
-      join('sidecars', 'studio', 'node_modules', 'xlsx', 'dist', 'xlsx.full.min.js'),
+      join('sidecars', 'view', 'server.mjs'),
+      join('sidecars', 'view', 'sidecar.json'),
+      join('sidecars', 'view', 'public', 'index.html'),
+      join('sidecars', 'view', 'public', 'app.js'),
+      join('sidecars', 'view', 'node_modules', 'xlsx', 'dist', 'xlsx.full.min.js'),
     ];
     for (const rel of required) {
       const p = join(stageDir, rel);
@@ -1305,7 +1305,7 @@ export class PluginUpdater {
       }
     }
     const manifest = JSON.parse(readFileSync(join(stageDir, 'plugin.json'), 'utf8'));
-    if (manifest.name !== 'antigravity-sidecar-studio') {
+    if (manifest.name !== 'sidecar-view') {
       throw new Error(`更新包插件名不匹配: ${manifest.name}`);
     }
     if (normalizeVersion(manifest.version) !== normalizeVersion(expectedVersion)) {
@@ -1325,16 +1325,16 @@ export class PluginUpdater {
       'assets',
       'rules',
       'skills',
-      join('sidecars', 'studio', 'lib'),
-      join('sidecars', 'studio', 'public'),
-      join('sidecars', 'studio', 'scripts'),
+      join('sidecars', 'view', 'lib'),
+      join('sidecars', 'view', 'public'),
+      join('sidecars', 'view', 'scripts'),
     ];
     const managedFiles = [
       'LICENSE',
       'README.md',
-      join('sidecars', 'studio', 'sidecar.json'),
-      join('sidecars', 'studio', 'package.json'),
-      join('sidecars', 'studio', 'package-lock.json'),
+      join('sidecars', 'view', 'sidecar.json'),
+      join('sidecars', 'view', 'package.json'),
+      join('sidecars', 'view', 'package-lock.json'),
     ];
 
     try {
@@ -1361,11 +1361,11 @@ export class PluginUpdater {
       job.progress = 65;
       job.message = '正在解压并校验文件布局...';
       extractZipSafely(zipPath, stageDir, {
-        expectedRootPrefix: 'antigravity-sidecar-studio/',
+        expectedRootPrefix: 'sidecar-view/',
       });
       this.#validateStagedPlugin(stageDir, release.version);
 
-      const stageLockHash = sha256File(join(stageDir, 'sidecars', 'studio', 'package-lock.json'));
+      const stageLockHash = sha256File(join(stageDir, 'sidecars', 'view', 'package-lock.json'));
       const currentLockHash = sha256File(join(this.#studioDir, 'package-lock.json'));
       const skipNodeModules =
         Boolean(stageLockHash) &&
@@ -1374,7 +1374,7 @@ export class PluginUpdater {
 
       const dirsToSwap = skipNodeModules
         ? managedDirs
-        : [...managedDirs, join('sidecars', 'studio', 'node_modules')];
+        : [...managedDirs, join('sidecars', 'view', 'node_modules')];
 
       if (this.#prepareForSelfUpdate) {
         await this.#prepareForSelfUpdate();
@@ -1392,7 +1392,7 @@ export class PluginUpdater {
       }
       for (const rel of [
         ...managedFiles,
-        join('sidecars', 'studio', 'server.mjs'),
+        join('sidecars', 'view', 'server.mjs'),
         'plugin.json',
       ]) {
         const src = join(this.#pluginRoot, rel);
@@ -1422,7 +1422,7 @@ export class PluginUpdater {
         }
         // Write server.mjs second-to-last and plugin.json last as commit marker
         await replaceFileSafely(
-          join(stageDir, 'sidecars', 'studio', 'server.mjs'),
+          join(stageDir, 'sidecars', 'view', 'server.mjs'),
           join(this.#studioDir, 'server.mjs'),
           job.id
         );
@@ -1458,7 +1458,7 @@ export class PluginUpdater {
             }
             for (const rel of [
               ...managedFiles,
-              join('sidecars', 'studio', 'server.mjs'),
+              join('sidecars', 'view', 'server.mjs'),
               'plugin.json',
             ]) {
               const b = join(backupDir, rel);
@@ -1489,7 +1489,7 @@ export class PluginUpdater {
 
       job.state = 'restarting';
       job.progress = 98;
-      job.message = '更新已应用，正在重启 Sidecar Studio...';
+      job.message = '更新已应用，正在重启 Sidecar View...';
       await sleep(500);
       await this.#onRestart?.();
 
@@ -1616,7 +1616,7 @@ export class PluginUpdater {
     job.targetVersion = toVersion;
     job.state = 'restarting';
     job.progress = 98;
-    job.message = 'Git 更新完成，正在重启 Sidecar Studio...';
+    job.message = 'Git 更新完成，正在重启 Sidecar View...';
     await sleep(500);
     await this.#onRestart?.();
 
