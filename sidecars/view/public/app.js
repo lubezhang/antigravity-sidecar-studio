@@ -3767,23 +3767,52 @@
     const regSeq = ++state.workspaceRegSeq;
 
     try {
-      const res = await postJson('/api/workspace/register', {
+      let res = await postJson('/api/workspace/register', {
         workspaceUris: norm,
         generation: state.workspaceGen,
       });
       if (Number.isFinite(res?.generation)) {
         state.workspaceGen = Math.max(state.workspaceGen, res.generation);
       }
-      if (regSeq !== state.workspaceRegSeq || res?.applied === false) return;
+      if (regSeq !== state.workspaceRegSeq) return;
+      if (res?.applied === false) {
+        res = await postJson('/api/workspace/register', {
+          workspaceUris: norm,
+          generation: state.workspaceGen,
+        });
+        if (Number.isFinite(res?.generation)) {
+          state.workspaceGen = Math.max(state.workspaceGen, res.generation);
+        }
+        if (regSeq !== state.workspaceRegSeq) return;
+        if (res?.applied === false) {
+          state.lastRegisteredUrisKey = null;
+          return;
+        }
+      }
 
       state.roots = res.roots || [];
 
       const nextPrimaryRoot = state.roots[0]?.path || '';
       if (!state.roots.some((r) => r.path === state.activeRoot) || state.activeRoot !== nextPrimaryRoot) {
+        const prevRoot = state.activeRoot;
         state.activeRoot = nextPrimaryRoot;
         state.expandedDirs.clear();
         state.dirCache.clear();
         state.watchRev = 0;
+        // 切换到新项目后清理属于旧项目的已打开标签，避免点旧标签触发 403
+        if (prevRoot && nextPrimaryRoot && pathKey(prevRoot) !== pathKey(nextPrimaryRoot)) {
+          const prevPrefix = `${stripTrailingSlashes(pathKey(prevRoot))}/`;
+          state.openTabs = state.openTabs.filter((t) => {
+            const tk = pathKey(t.path);
+            return !(tk === stripTrailingSlashes(pathKey(prevRoot)) || tk.startsWith(prevPrefix));
+          });
+          if (state.activeFile) {
+            const ak = pathKey(state.activeFile.path);
+            if (ak === stripTrailingSlashes(pathKey(prevRoot)) || ak.startsWith(prevPrefix)) {
+              closePreviewToEmpty();
+            }
+          }
+        }
       }
 
       await reloadExpandedDirs();
@@ -3803,6 +3832,9 @@
     activeWorkspacePollInFlight = true;
     try {
       const res = await fetchJson(`/api/workspace/active${force ? '?force=1' : ''}`);
+      if (Number.isFinite(res?.generation)) {
+        state.workspaceGen = Math.max(state.workspaceGen, res.generation);
+      }
       const nextRoots = Array.isArray(res?.roots) ? res.roots : [];
       const nextConvId = typeof res?.conversationId === 'string' ? res.conversationId.trim() : '';
       if (nextConvId && nextConvId !== state.conversationId) {

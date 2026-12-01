@@ -4082,11 +4082,33 @@ async function runFileRefMcpSelfTests() {
     try {
       await mcpSwitch.start();
       const { studioOrigin: switchOrigin } = mcpSwitch.getStudioInfo();
+      const switchToken = new URL(mcpSwitch.getStudioInfo().iframeUrl).searchParams.get('token') || '';
+      writeFileSync(join(projA, 'README.md'), '# Project A\n', 'utf8');
+      writeFileSync(join(projB, 'README.md'), '# Project B\n', 'utf8');
+
+      // 1. 只读探测 Project A，再由前端注册白名单并读取文件（必须 200）
       const resA = await (await fetch(`${switchOrigin}/api/workspace/active?force=1`)).json();
       assert.equal(resA.roots[0].path, realpathSync(projA));
       assert.equal(resA.source, 'hook-conv');
+      const regA = await (
+        await fetch(`${switchOrigin}/api/workspace/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': switchToken },
+          body: JSON.stringify({ workspaceUris: [resA.roots[0].uri], generation: resA.generation }),
+        })
+      ).json();
+      assert.equal(regA.applied, true);
+      const genA1 = regA.generation;
 
-      // 模拟用户点击切换到 Project B 的会话（annotations 更新 last_user_view_time）
+      // 同一项目重复轮询 /api/workspace/active 不得递增 generation，预览文件必须返回 200
+      const resA2 = await (await fetch(`${switchOrigin}/api/workspace/active?force=1`)).json();
+      assert.equal(resA2.generation, genA1, 'Unchanged active workspace must keep generation stable');
+      const rawA = await fetch(
+        `${switchOrigin}/api/file/raw?path=${encodeURIComponent(join(projA, 'README.md'))}&workspaceGen=${genA1}`
+      );
+      assert.equal(rawA.status, 200, 'File preview fetch must succeed with 200 (not 409/403)');
+
+      // 2. 模拟用户点击切换到 Project B 的会话：只读探测先返回 Project B，且不会提前破坏 Project A 预览
       writeFileSync(
         join(switchAppData, 'annotations', `${convB}.pbtxt`),
         'title:"Project B" last_user_view_time:{seconds:1796100999 nanos:0}',
@@ -4095,6 +4117,22 @@ async function runFileRefMcpSelfTests() {
       const resB = await (await fetch(`${switchOrigin}/api/workspace/active?force=1`)).json();
       assert.equal(resB.roots[0].path, realpathSync(projB));
       assert.equal(resB.source, 'transcript');
+      assert.equal(resB.generation, genA1, 'Read-only active probe must not mutate generation before register');
+
+      // 前端调用 register 原子切换到 Project B 后，读取 Project B 文件返回 200
+      const regB = await (
+        await fetch(`${switchOrigin}/api/workspace/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': switchToken },
+          body: JSON.stringify({ workspaceUris: [resB.roots[0].uri], generation: resB.generation }),
+        })
+      ).json();
+      assert.equal(regB.applied, true);
+      assert.ok(regB.generation > genA1, 'Registering switched project must advance generation');
+      const rawB = await fetch(
+        `${switchOrigin}/api/file/raw?path=${encodeURIComponent(join(projB, 'README.md'))}&workspaceGen=${regB.generation}`
+      );
+      assert.equal(rawB.status, 200, 'Switched project preview fetch must succeed with 200');
     } finally {
       await mcpSwitch.close();
     }

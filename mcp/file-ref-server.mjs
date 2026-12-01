@@ -232,12 +232,29 @@ export function createFileRefMcpServer({
         dataDir: resolvedDataDir,
         devReload: Boolean(devReload),
         security,
-        activeWorkspaceResolver: async ({ force = false } = {}) => {
-          const roots = await refreshRoots({ force });
+        activeWorkspaceResolver: async () => {
+          // 纯只读探测当前活跃项目，不在此处篡改 security.#roots 或递增 generation；
+          // 统一由前端检测到变化后经 POST /api/workspace/register 原子切换树与白名单，避免 403/409 竞态。
+          let mcpRoots = null;
+          if (clientSupportsRoots && typeof requestClientRoots === 'function') {
+            try {
+              const res = await requestClientRoots();
+              if (Array.isArray(res?.roots) && res.roots.length > 0) {
+                mcpRoots = res.roots;
+              }
+            } catch {}
+          }
+          const resolved = resolveActiveWorkspace({
+            appDataDir: resolvedAppDataDir,
+            dataDir,
+            mcpRoots,
+            allowConversationDiscovery,
+            allowTempTranscriptPaths,
+          });
           return {
-            roots,
-            conversationId: lastActiveConvId,
-            source: lastRootSource,
+            roots: resolved.roots.length > 0 ? resolved.roots : security.getRoots(),
+            conversationId: resolved.conversationId || lastActiveConvId,
+            source: resolved.roots.length > 0 ? resolved.source : lastRootSource,
           };
         },
       });
@@ -274,6 +291,35 @@ export function createFileRefMcpServer({
       })
       .filter(Boolean);
     if (clean.length === 0) return false;
+
+    const currentKeys = security
+      .getRootPaths()
+      .map((p) => normalizeCase(p))
+      .sort();
+    const nextKeys = Array.from(
+      new Set(
+        clean
+          .map((u) => {
+            const local = uriToLocalPath(u);
+            if (!local) return '';
+            try {
+              return normalizeCase(realpathSync(resolve(local)));
+            } catch {
+              return normalizeCase(resolve(local));
+            }
+          })
+          .filter(Boolean)
+      )
+    ).sort();
+
+    if (
+      currentKeys.length > 0 &&
+      currentKeys.length === nextKeys.length &&
+      currentKeys.every((k, idx) => k === nextKeys[idx])
+    ) {
+      return true;
+    }
+
     const reg = security.registerWorkspaceUris(clean);
     if (reg.applied && embeddedStudio?.watcher) {
       embeddedStudio.watcher.syncRoots(reg.roots.map((r) => r.path));
