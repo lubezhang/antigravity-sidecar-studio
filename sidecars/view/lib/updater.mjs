@@ -1323,6 +1323,8 @@ export class PluginUpdater {
 
     const managedDirs = [
       'assets',
+      'hooks',
+      'mcp',
       'rules',
       'skills',
       join('sidecars', 'view', 'lib'),
@@ -1332,6 +1334,8 @@ export class PluginUpdater {
     const managedFiles = [
       'LICENSE',
       'README.md',
+      'hooks.json',
+      'mcp_config.json',
       join('sidecars', 'view', 'sidecar.json'),
       join('sidecars', 'view', 'package.json'),
       join('sidecars', 'view', 'package-lock.json'),

@@ -32,6 +32,7 @@ import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 
+import { findActiveViewedConversationId } from './lib/active-workspace.mjs';
 import { DevReloader, shouldEnableDevReload } from './lib/dev-reload.mjs';
 import {
   createWorkspaceEntry,
@@ -223,9 +224,11 @@ export function createStudioServer({
   devReloadDebounceMs = 120,
   onDevBackendChange,
   revealLauncher = null,
+  security: externalSecurity = null,
+  activeWorkspaceResolver = null,
 } = {}) {
   const app = new SidecarApp();
-  const security = new SecurityManager();
+  const security = externalSecurity || new SecurityManager();
   const watcher = new WorkspaceWatcher();
   const converter = new OfficeConverter({
     scriptPath: join(studioDir, 'scripts', 'office-to-pdf.ps1'),
@@ -469,7 +472,12 @@ export function createStudioServer({
   const effectiveConvId = () => {
     const hostRaw =
       typeof app.config.conversationId === 'string' ? app.config.conversationId.trim() : '';
-    return resolveConversationId(appDataDir, hostRaw).conversationId;
+    if (hostRaw) {
+      return resolveConversationId(appDataDir, hostRaw).conversationId;
+    }
+    const viewed = findActiveViewedConversationId(appDataDir);
+    if (viewed) return viewed;
+    return resolveConversationId(appDataDir, '').conversationId;
   };
 
   const assertWorkspaceGen = (data) => {
@@ -516,6 +524,21 @@ export function createStudioServer({
       const reg = security.registerWorkspaceUris(uris, { generation: data?.generation });
       if (reg.applied) {
         watcher.syncRoots(reg.roots.map((r) => r.path));
+        // 同步当前活跃工作区根目录给配套 MCP App 共享使用
+        if (appDataDir && reg.roots.length > 0) {
+          try {
+            const sharedDir = join(appDataDir, 'plugin_data', 'sidecar-view');
+            mkdirSync(sharedDir, { recursive: true });
+            const sharedFile = join(sharedDir, 'workspace-roots.json');
+            const tmpShared = `${sharedFile}.${process.pid}.${Date.now()}.tmp`;
+            writeFileSync(
+              tmpShared,
+              `${JSON.stringify({ roots: reg.roots, updatedAt: Date.now() }, null, 2)}\n`,
+              'utf8'
+            );
+            renameSync(tmpShared, sharedFile);
+          } catch {}
+        }
       }
       return jsonResponse(ResponseClass, {
         success: true,
@@ -527,6 +550,37 @@ export function createStudioServer({
       return handleApiError(ResponseClass, err);
     }
   });
+
+  // GET /api/workspace/active
+  app.api(
+    '/api/workspace/active',
+    async (data) => {
+      try {
+        const force = data?.force === '1' || data?.force === 'true' || data?.force === true;
+        if (typeof activeWorkspaceResolver === 'function') {
+          const resolved = await activeWorkspaceResolver({ force });
+          const roots = Array.isArray(resolved?.roots) ? resolved.roots : security.getRoots();
+          return jsonResponse(ResponseClass, {
+            success: true,
+            roots,
+            conversationId: resolved?.conversationId || effectiveConvId(),
+            source: resolved?.source || 'resolver',
+            generation: security.getGeneration(),
+          });
+        }
+        return jsonResponse(ResponseClass, {
+          success: true,
+          roots: security.getRoots(),
+          conversationId: effectiveConvId(),
+          source: 'registered',
+          generation: security.getGeneration(),
+        });
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'GET'
+  );
 
   // GET /api/workspace/tree?root=...&dir=...&showIgnored=0|1
   app.api(
@@ -3178,6 +3232,7 @@ async function runSelfTests() {
 
     await runUpdaterSelfTests({ SidecarApp, ResponseClass });
     await runDevReloadSelfTests({ SidecarApp, ResponseClass, defaultBase: base });
+    await runFileRefMcpSelfTests();
 
     testSummary = `staticRoutes=${studio.staticInfo.count}, xlsx=${XLSX.version}, converters=${JSON.stringify(healthJson.converters)}`;
   } finally {
@@ -3852,6 +3907,202 @@ async function runDevReloadSelfTests({ SidecarApp, ResponseClass, defaultBase })
   }
 }
 
+async function runFileRefMcpSelfTests() {
+  const {
+    APP_RESOURCE_URI,
+    buildSelfContainedAppHtml,
+    createFileRefMcpServer,
+  } = await import('../../mcp/file-ref-server.mjs');
+  // 1. 验证自包含 MCP App HTML 组装与内联 ESM 脚本语法
+  const appHtml = buildSelfContainedAppHtml();
+  assert.ok(appHtml.length > 10000 && Buffer.byteLength(appHtml, 'utf8') < 10 * 1024 * 1024);
+  assert.ok(!appHtml.includes('/*__INLINE_MCP_EXT_APPS_SDK__*/'), 'SDK placeholder must be replaced');
+  assert.ok(appHtml.includes('__MCP_EXT_APPS__') && appHtml.includes('updateModelContext'));
+
+  const scriptMatch = appHtml.match(/<script type="module">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch && scriptMatch[1], 'App HTML must contain inline module script');
+  const tmpMcpRoot = mkdtempSync(join(tmpdir(), 'ws-mcp-test-'));
+  try {
+    const tmpScriptPath = join(tmpMcpRoot, 'inline-check.mjs');
+    writeFileSync(tmpScriptPath, scriptMatch[1], 'utf8');
+    const syntax = spawnSync(process.execPath, ['--check', tmpScriptPath], { encoding: 'utf8' });
+    assert.equal(syntax.status, 0, `Inline MCP App script syntax error: ${syntax.stderr}`);
+
+    // 2. 构造测试工作区并端到端测试 MCP JSON-RPC 2.0 协议
+    const ws = join(tmpMcpRoot, 'repo');
+    const subDir = join(ws, 'src');
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(join(ws, '.gitignore'), '*.log\n', 'utf8');
+    writeFileSync(join(ws, 'README.md'), '# MCP File Ref Test\n', 'utf8');
+    writeFileSync(join(ws, 'debug.log'), 'ignored log\n', 'utf8');
+    writeFileSync(join(subDir, 'index.js'), 'export const ok = true;\n', 'utf8');
+    const outsideFile = join(tmpMcpRoot, 'secret.txt');
+    writeFileSync(outsideFile, 'top-secret', 'utf8');
+
+    const mcp = createFileRefMcpServer({
+      appDataDir: join(tmpMcpRoot, 'appdata'),
+      dataDir: join(tmpMcpRoot, 'data'),
+      requestClientRoots: async () => ({ roots: [{ uri: pathToFileURL(ws).href }] }),
+      enableEmbeddedStudio: true,
+    });
+    try {
+      const initRes = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26', capabilities: { roots: {} } },
+      });
+      assert.equal(initRes.result.protocolVersion, '2025-03-26');
+      assert.ok(initRes.result.capabilities.resources);
+      assert.ok(initRes.result.capabilities.tools);
+
+      const { studioOrigin, iframeUrl } = mcp.getStudioInfo();
+      assert.match(studioOrigin, /^http:\/\/127\.0\.0\.1:\d+$/);
+      assert.ok(iframeUrl.startsWith(`${studioOrigin}/?token=`) && iframeUrl.includes('mcpBridge=1'));
+
+      // 验证内嵌 Studio HTTP 服务可用且 /preload.js 注入了 MCP Bridge
+      const healthRes = await fetch(`${studioOrigin}/api/health`);
+      assert.equal(healthRes.status, 200);
+      const preloadRes = await fetch(`${studioOrigin}/preload.js`);
+      assert.equal(preloadRes.status, 200);
+      const preloadText = await preloadRes.text();
+      assert.ok(preloadText.includes('updateModelContext') && preloadText.includes('sidecar-bridge-hello'));
+
+      const toolsRes = await mcp.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+      const openTool = toolsRes.result.tools.find((t) => t.name === 'open_file_refs');
+      assert.equal(openTool?._meta?.ui?.resourceUri, APP_RESOURCE_URI);
+      assert.equal(openTool?._meta?.['com.google.antigravity/ui']?.entrypoints?.[0]?.type, 'aux_pane');
+      assert.equal(openTool?._meta?.['com.google.antigravity/ui']?.entrypoints?.[0]?.title, 'Sidecar View');
+      const listTool = toolsRes.result.tools.find((t) => t.name === 'list_workspace_dir');
+      assert.deepEqual(listTool?._meta?.ui?.visibility, ['app']);
+
+      // resources/list 必须声明 frameDomains 允许内嵌本地工作台
+      const resList = await mcp.handleMessage({ jsonrpc: '2.0', id: 21, method: 'resources/list' });
+      assert.deepEqual(resList.result.resources[0]?._meta?.ui?.csp?.frameDomains, [studioOrigin]);
+
+      // 读取 UI App 资源
+      const uiRead = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'resources/read',
+        params: { uri: APP_RESOURCE_URI },
+      });
+      assert.equal(uiRead.result.contents[0].mimeType, 'text/html;profile=mcp-app');
+      assert.deepEqual(uiRead.result.contents[0]?._meta?.ui?.csp?.frameDomains, [studioOrigin]);
+      assert.ok(uiRead.result.contents[0].text.includes('updateModelContext'));
+      assert.ok(uiRead.result.contents[0].text.includes(studioOrigin));
+
+      // 启动 entrypoint（空参数 {}）
+      const openCall = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'open_file_refs', arguments: {} },
+      });
+      assert.equal(openCall.result.isError, undefined);
+      const sc = openCall.result.structuredContent;
+      assert.equal(sc.roots.length, 1);
+      assert.equal(sc.studioOrigin, studioOrigin);
+      assert.equal(sc.iframeUrl, iframeUrl);
+      const readmeItem = sc.items.find((i) => i.name === 'README.md');
+      const logItem = sc.items.find((i) => i.name === 'debug.log');
+      assert.ok(readmeItem?.resourceUri?.startsWith('sidecar-file:///'));
+      assert.equal(logItem?.gitIgnored, true);
+
+      // 读取工作区内 resource_link 文件内容
+      const fileRead = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'resources/read',
+        params: { uri: readmeItem.resourceUri },
+      });
+      assert.equal(fileRead.result.contents[0].text, '# MCP File Ref Test\n');
+
+      // 搜索工具验证
+      const searchCall = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'tools/call',
+        params: { name: 'search_workspace_files', arguments: { root: sc.activeRoot, query: 'index.js' } },
+      });
+      assert.equal(searchCall.result.structuredContent.items[0].relPath, 'src/index.js');
+
+      // 越界资源读取必须被拒绝
+      const badUri = `sidecar-file:///${outsideFile.replace(/^\//, '').split('/').map(encodeURIComponent).join('/')}`;
+      const deniedRead = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'resources/read',
+        params: { uri: badUri },
+      });
+      assert.ok(deniedRead.error, 'Outside workspace resource read must return JSON-RPC error');
+    } finally {
+      await mcp.close();
+    }
+
+    // 3. 验证多项目切换时：Hook 映射 + annotations last_user_view_time + transcript 推导自动切换当前项目
+    const { recordHookWorkspace } = await import('../../hooks/sync-workspace.mjs');
+    const switchAppData = join(tmpMcpRoot, 'switch-appdata');
+    const switchDataDir = join(tmpMcpRoot, 'switch-data');
+    const projA = join(tmpMcpRoot, 'proj-a');
+    const projB = join(tmpMcpRoot, 'proj-b');
+    mkdirSync(join(projA, '.git'), { recursive: true });
+    mkdirSync(join(projB, '.git'), { recursive: true });
+    mkdirSync(join(switchAppData, 'annotations'), { recursive: true });
+    const convA = 'aaaaaaaa-1111-2222-3333-444444444444';
+    const convB = 'bbbbbbbb-1111-2222-3333-444444444444';
+    mkdirSync(join(switchAppData, 'brain', convB, '.system_generated', 'logs'), { recursive: true });
+    writeFileSync(
+      join(switchAppData, 'brain', convB, '.system_generated', 'logs', 'transcript.jsonl'),
+      `${JSON.stringify({ step_index: 1, content: `Workspace: ${projB}\n` })}\n`,
+      'utf8'
+    );
+
+    assert.equal(
+      recordHookWorkspace({ conversationId: convA, workspacePaths: [projA] }, { dataDir: switchDataDir }),
+      true
+    );
+    writeFileSync(
+      join(switchAppData, 'annotations', `${convA}.pbtxt`),
+      'title:"Project A" last_user_view_time:{seconds:1796100100 nanos:0}',
+      'utf8'
+    );
+    writeFileSync(
+      join(switchAppData, 'annotations', `${convB}.pbtxt`),
+      'title:"Project B" last_user_view_time:{seconds:1796100050 nanos:0}',
+      'utf8'
+    );
+
+    const mcpSwitch = createFileRefMcpServer({
+      appDataDir: switchAppData,
+      dataDir: switchDataDir,
+      enableEmbeddedStudio: true,
+      allowTempTranscriptPaths: true,
+    });
+    try {
+      await mcpSwitch.start();
+      const { studioOrigin: switchOrigin } = mcpSwitch.getStudioInfo();
+      const resA = await (await fetch(`${switchOrigin}/api/workspace/active?force=1`)).json();
+      assert.equal(resA.roots[0].path, realpathSync(projA));
+      assert.equal(resA.source, 'hook-conv');
+
+      // 模拟用户点击切换到 Project B 的会话（annotations 更新 last_user_view_time）
+      writeFileSync(
+        join(switchAppData, 'annotations', `${convB}.pbtxt`),
+        'title:"Project B" last_user_view_time:{seconds:1796100999 nanos:0}',
+        'utf8'
+      );
+      const resB = await (await fetch(`${switchOrigin}/api/workspace/active?force=1`)).json();
+      assert.equal(resB.roots[0].path, realpathSync(projB));
+      assert.equal(resB.source, 'transcript');
+    } finally {
+      await mcpSwitch.close();
+    }
+  } finally {
+    rmSync(tmpMcpRoot, { recursive: true, force: true });
+  }
+}
+
 // 兼容通过符号链接（symlink）安装到插件目录时的主模块判定
 const isMain = (() => {
   if (!process.argv[1]) return false;
@@ -3871,6 +4122,10 @@ if (isMain) {
         process.exit(1);
       });
   } else {
+    if (!process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
+      console.log('[sidecar-view] Web UI is served by unified MCP App (sidecar-view_files); standalone sidecar exiting cleanly.');
+      process.exit(0);
+    }
     const { SidecarApp, Response: ResponseClass } = await loadSdk();
     const execDataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
     const appDataDir = resolveAppDataDir();

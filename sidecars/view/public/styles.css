@@ -980,8 +980,13 @@ input::placeholder, textarea::placeholder {
   flex-shrink: 0;
 }
 
-.ws-tree-row:hover .ws-tree-row-actions {
+.ws-tree-row:hover .ws-tree-row-actions,
+.ws-tree-row.is-ref-mounted .ws-tree-row-actions {
   display: flex;
+}
+
+.ws-tree-row.is-ref-mounted {
+  background: color-mix(in srgb, var(--ws-primary) 10%, transparent);
 }
 
 .ws-tree-mini-btn {
@@ -997,6 +1002,14 @@ input::placeholder, textarea::placeholder {
 .ws-tree-mini-btn:hover {
   color: var(--ws-fg);
   border-color: var(--ws-primary);
+}
+
+.ws-tree-mini-btn.is-mounted,
+#previewSendPathBtn.is-active {
+  color: var(--ws-primary);
+  border-color: color-mix(in srgb, var(--ws-primary) 55%, var(--ws-border));
+  background: color-mix(in srgb, var(--ws-primary) 14%, var(--ws-bg));
+  font-weight: 600;
 }
 
 .ws-tree-empty {

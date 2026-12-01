@@ -439,7 +439,7 @@ async function main() {
 
     console.log(`[5/6] 在临时目录打包跨平台离线 zip (${zipName})...`);
     mkdirSync(stagePlugin, { recursive: true });
-    for (const fileName of ['plugin.json', 'LICENSE', 'README.md']) {
+    for (const fileName of ['plugin.json', 'mcp_config.json', 'hooks.json', 'LICENSE', 'README.md']) {
       cpSync(join(REPO_ROOT, fileName), join(stagePlugin, fileName));
     }
     if (dryRun) {
@@ -448,7 +448,7 @@ async function main() {
       pj.version = version;
       writeFileSync(join(stagePlugin, 'plugin.json'), `${JSON.stringify(pj, null, 2)}\n`, 'utf8');
     }
-    for (const dirName of ['assets', 'rules', 'skills']) {
+    for (const dirName of ['assets', 'hooks', 'mcp', 'rules', 'skills']) {
       cpSync(join(REPO_ROOT, dirName), join(stagePlugin, dirName), { recursive: true });
     }
     cpSync(STUDIO_DIR, join(stagePlugin, 'sidecars', 'view'), {

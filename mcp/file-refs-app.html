@@ -1,0 +1,957 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sidecar View</title>
+  <style>
+    :root {
+      --bg: var(--color-background-primary, #111318);
+      --bg-secondary: var(--color-background-secondary, #181b22);
+      --bg-tertiary: var(--color-background-tertiary, #222632);
+      --fg: var(--color-text-primary, #e6edf3);
+      --fg-muted: var(--color-text-secondary, #8b949e);
+      --border: var(--color-border-primary, rgba(255, 255, 255, 0.1));
+      --border-strong: var(--color-border-secondary, rgba(255, 255, 255, 0.18));
+      --accent: var(--color-ring-primary, #3b82f6);
+      --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+      --ok: var(--color-text-success, #22c55e);
+      --warn: var(--color-text-warning, #f59e0b);
+      --danger: var(--color-text-danger, #ef4444);
+      --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font);
+      font-size: 12.5px;
+      line-height: 1.45;
+      overflow: hidden;
+    }
+
+    .is-hidden { display: none !important; }
+
+    /* Embedded full Sidecar View workbench */
+    .studio-shell {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+    }
+
+    .studio-frame {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: var(--bg);
+    }
+
+    .studio-loading {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      background: var(--bg);
+      color: var(--fg-muted);
+      font-size: 12.5px;
+      z-index: 2;
+    }
+
+    .spinner {
+      width: 22px;
+      height: 22px;
+      border: 2px solid var(--border-strong);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Fallback lightweight file-ref picker (used only if nested iframe is blocked by host) */
+    .fallback-app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      min-height: 280px;
+    }
+
+    .fallback-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      background: color-mix(in srgb, var(--warn) 14%, var(--bg-secondary));
+      border-bottom: 1px solid var(--border);
+      color: var(--fg);
+      font-size: 11.5px;
+      flex-shrink: 0;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .title {
+      font-size: 12.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--bg-tertiary);
+      color: var(--fg-muted);
+      white-space: nowrap;
+    }
+
+    .status-pill.is-ready {
+      color: var(--ok);
+      background: color-mix(in srgb, var(--ok) 14%, transparent);
+    }
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+
+    select, input[type="search"], input[type="text"] {
+      background: var(--bg);
+      color: var(--fg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 12px;
+      outline: none;
+    }
+
+    select:focus, input:focus { border-color: var(--accent); }
+    .root-select { max-width: 145px; height: 26px; padding: 0 6px; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 26px;
+      padding: 0 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: inherit;
+      font-size: 11.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--bg-tertiary);
+      border-color: var(--border-strong);
+    }
+
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .pills-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      background: var(--bg-secondary);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .pills-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--fg-muted);
+    }
+
+    .pills-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      max-height: 86px;
+      overflow-y: auto;
+    }
+
+    .ref-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 6px 3px 8px;
+      border-radius: 999px;
+      border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+      background: var(--accent-soft);
+      color: var(--fg);
+      font-size: 11.5px;
+      font-family: var(--mono);
+    }
+
+    .ref-pill-remove {
+      border: none;
+      background: transparent;
+      color: var(--fg-muted);
+      cursor: pointer;
+      padding: 0 2px;
+      font-size: 13px;
+    }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .search-input { flex: 1; min-width: 0; height: 27px; padding: 0 9px; }
+
+    .tree { flex: 1; overflow-y: auto; padding: 4px 6px 10px; }
+
+    .tree-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding-right: 6px;
+      border-radius: 6px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .tree-row:hover { background: var(--bg-tertiary); }
+    .tree-row.is-selected { background: var(--accent-soft); }
+    .tree-row.is-gitignored, .tree-row.is-ignored { opacity: 0.56; color: var(--fg-muted); }
+
+    .tree-arrow { width: 12px; text-align: center; font-size: 10px; color: var(--fg-muted); flex-shrink: 0; }
+    .tree-check { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+    .tree-icon { font-size: 13px; width: 16px; text-align: center; flex-shrink: 0; }
+    .tree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+    .tree-sub { font-size: 10.5px; color: var(--fg-muted); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+    .empty-state { padding: 24px 14px; text-align: center; color: var(--fg-muted); }
+  </style>
+</head>
+<body>
+  <div id="studioShell" class="studio-shell">
+    <div id="studioLoading" class="studio-loading">
+      <div class="spinner" aria-hidden="true"></div>
+      <div id="studioLoadingText">正在加载 Sidecar View 工作台...</div>
+    </div>
+    <iframe
+      id="studioFrame"
+      class="studio-frame"
+      title="Sidecar View 工作台"
+      allow="clipboard-read; clipboard-write"
+    ></iframe>
+  </div>
+
+  <div id="fallbackApp" class="fallback-app is-hidden">
+    <div class="fallback-banner">
+      <span id="fallbackReason">当前视图已切换至轻量文件引用模式</span>
+      <button id="retryStudioBtn" class="btn" type="button">重试完整工作台</button>
+    </div>
+    <header class="header">
+      <div class="header-left">
+        <span class="title">Sidecar View · 文件引用</span>
+        <span id="fbStatusPill" class="status-pill"><span class="status-dot"></span><span id="fbStatusText">初始化...</span></span>
+      </div>
+      <div class="header-actions">
+        <button id="fbToggleIgnoredBtn" class="btn" type="button">忽略项</button>
+        <button id="fbRefreshBtn" class="btn" type="button">刷新</button>
+      </div>
+    </header>
+    <section class="pills-bar">
+      <div class="pills-head">
+        <span>已挂入输入框引用胶囊 (<strong id="fbSelectedCount">0</strong>)</span>
+        <button id="fbClearBtn" class="btn" type="button" disabled>清空</button>
+      </div>
+      <div id="fbPillsWrap" class="pills-wrap"></div>
+    </section>
+    <div class="toolbar">
+      <input id="fbSearchInput" class="search-input" type="search" placeholder="搜索文件名或路径..." autocomplete="off">
+    </div>
+    <main id="fbTreeEl" class="tree" role="tree"></main>
+  </div>
+
+  <script type="module">
+/*__INLINE_MCP_EXT_APPS_SDK__*/
+
+    const BOOTSTRAP = /*__SIDECAR_BOOTSTRAP__*/;
+    const { App, applyDocumentTheme, applyHostStyleVariables } = __MCP_EXT_APPS__;
+
+    const studioShell = document.getElementById('studioShell');
+    const studioLoading = document.getElementById('studioLoading');
+    const studioLoadingText = document.getElementById('studioLoadingText');
+    const studioFrame = document.getElementById('studioFrame');
+    const fallbackApp = document.getElementById('fallbackApp');
+    const fallbackReason = document.getElementById('fallbackReason');
+    const retryStudioBtn = document.getElementById('retryStudioBtn');
+
+    const fbStatusPill = document.getElementById('fbStatusPill');
+    const fbStatusText = document.getElementById('fbStatusText');
+    const fbToggleIgnoredBtn = document.getElementById('fbToggleIgnoredBtn');
+    const fbRefreshBtn = document.getElementById('fbRefreshBtn');
+    const fbSelectedCount = document.getElementById('fbSelectedCount');
+    const fbClearBtn = document.getElementById('fbClearBtn');
+    const fbPillsWrap = document.getElementById('fbPillsWrap');
+    const fbSearchInput = document.getElementById('fbSearchInput');
+    const fbTreeEl = document.getElementById('fbTreeEl');
+
+    const app = new App({ name: 'sidecar-view', version: '1.5.2' }, {});
+
+    const state = {
+      iframeUrl: typeof BOOTSTRAP?.iframeUrl === 'string' ? BOOTSTRAP.iframeUrl : '',
+      studioOrigin: typeof BOOTSTRAP?.studioOrigin === 'string' ? BOOTSTRAP.studioOrigin : '',
+      bridgeConnected: false,
+      fallbackActive: false,
+      fallbackTimer: null,
+      canUpdateModelContext: false,
+      canSendMessage: false,
+      hostTheme: 'dark',
+      hostVars: {},
+      roots: [],
+      activeRoot: '',
+      pendingOpen: null,
+      // Fallback lightweight tree state
+      showIgnored: false,
+      searchQuery: '',
+      expandedDirs: new Set(),
+      dirCache: new Map(),
+      searchItems: [],
+      selected: new Map(),
+      searchTimer: null,
+    };
+
+    const passthroughSchema = {
+      safeParse(data) {
+        return { success: true, data };
+      },
+      parse(data) {
+        return data;
+      },
+    };
+
+    function encodeSidecarFileUri(absPath) {
+      const normalized = String(absPath || '').replace(/\\/g, '/');
+      const stripped = normalized.startsWith('/') ? normalized.slice(1) : normalized;
+      const encoded = stripped
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+      return `sidecar-file:///${encoded}`;
+    }
+
+    function guessMimeType(ext, isDir) {
+      if (isDir) return 'text/plain';
+      const map = {
+        '.md': 'text/markdown',
+        '.mdx': 'text/markdown',
+        '.json': 'application/json',
+        '.js': 'text/javascript',
+        '.mjs': 'text/javascript',
+        '.cjs': 'text/javascript',
+        '.ts': 'text/typescript',
+        '.tsx': 'text/typescript',
+        '.jsx': 'text/javascript',
+        '.html': 'text/html',
+        '.css': 'text/css',
+        '.xml': 'application/xml',
+        '.svg': 'image/svg+xml',
+        '.yaml': 'text/yaml',
+        '.yml': 'text/yaml',
+        '.csv': 'text/csv',
+      };
+      return map[String(ext || '').toLowerCase()] || 'text/plain';
+    }
+
+    function postToStudio(msg) {
+      if (!studioFrame.contentWindow || !state.studioOrigin) return;
+      try {
+        studioFrame.contentWindow.postMessage(msg, state.studioOrigin);
+      } catch {}
+    }
+
+    function buildSidecarThemeVariables(hostCtx) {
+      const vars = { ...(hostCtx?.styles?.variables || state.hostVars || {}) };
+      const theme = hostCtx?.theme || state.hostTheme || 'dark';
+      const mapped = { ...vars };
+      const bg = vars['--color-background-primary'] || (theme === 'light' ? '#ffffff' : '#0f1117');
+      const bgSec = vars['--color-background-secondary'] || (theme === 'light' ? '#f6f8fa' : '#161b22');
+      const fg = vars['--color-text-primary'] || (theme === 'light' ? '#1f2328' : '#e6edf3');
+      const muted = vars['--color-text-secondary'] || (theme === 'light' ? '#57606a' : '#8b949e');
+      const border = vars['--color-border-primary'] || (theme === 'light' ? '#d0d7de' : '#30363d');
+      const primary = vars['--color-ring-primary'] || '#3b82f6';
+      mapped['--background'] = bg;
+      mapped['--foreground'] = fg;
+      mapped['--card'] = bgSec;
+      mapped['--muted-foreground'] = muted;
+      mapped['--border'] = border;
+      mapped['--primary'] = primary;
+      return mapped;
+    }
+
+    function pushThemeToStudio() {
+      if (!state.bridgeConnected) return;
+      postToStudio({
+        type: 'theme-change',
+        payload: { cssVariables: buildSidecarThemeVariables() },
+      });
+    }
+
+    function pushBridgeStateToStudio() {
+      if (!state.bridgeConnected) return;
+      postToStudio({
+        type: 'sidecar-mcp-bridge-state',
+        payload: {
+          connected: true,
+          canUpdateModelContext: state.canUpdateModelContext,
+          canSendMessage: state.canSendMessage,
+        },
+      });
+    }
+
+    function pushWorkspaceToStudio() {
+      if (!state.bridgeConnected || !state.roots.length) return;
+      const uris = state.roots.map((r) => r.uri || r.path).filter(Boolean);
+      postToStudio({
+        type: 'workspace-change',
+        payload: { workspaceUris: uris },
+      });
+    }
+
+    function pushPendingOpenToStudio() {
+      if (!state.bridgeConnected || !state.pendingOpen) return;
+      const payload = state.pendingOpen;
+      state.pendingOpen = null;
+      postToStudio({
+        type: 'sidecar-mcp-open-file',
+        payload,
+      });
+    }
+
+    function buildModelContextContent(items) {
+      const list = Array.isArray(items) ? items : [];
+      if (list.length === 0) return [];
+
+      const textLines = [
+        `用户通过 Sidecar View 挂载了以下 ${list.length} 项上下文引用（请结合这些文件或片段作答）：`,
+      ];
+      const resourceLinks = [];
+      const seenUris = new Set();
+
+      for (const raw of list) {
+        if (!raw || typeof raw !== 'object') continue;
+        const kind = raw.kind === 'quote' ? 'quote' : 'file-ref';
+        const file = raw.file && typeof raw.file === 'object' ? raw.file : raw;
+        const absPath = String(file.path || '').trim();
+        const relPath = String(file.relPath || file.name || absPath).trim();
+        const isDir = Boolean(file.isDir);
+        const comment = String(raw.comment || '').trim();
+
+        if (kind === 'quote') {
+          const loc = raw.locationLabel ? ` [${raw.locationLabel}]` : '';
+          const excerpt = String(raw.text || '').trim().slice(0, 4000);
+          textLines.push(`- 片段引用 \`@${relPath}\`${loc}${comment ? ` — ${comment}` : ''}`);
+          if (excerpt) {
+            textLines.push(excerpt.split(/\r?\n/).map((l) => `  > ${l}`).join('\n'));
+          }
+        } else {
+          textLines.push(
+            `- \`@${relPath}\`${isDir ? ' (目录)' : ''}${absPath ? ` (${absPath})` : ''}${comment ? ` — ${comment}` : ''}`
+          );
+        }
+
+        if (absPath) {
+          const resourceUri = String(file.resourceUri || '').startsWith('sidecar-file:///')
+            ? file.resourceUri
+            : encodeSidecarFileUri(absPath);
+          if (!seenUris.has(resourceUri)) {
+            seenUris.add(resourceUri);
+            resourceLinks.push({
+              type: 'resource_link',
+              uri: resourceUri,
+              name: relPath || absPath,
+              description: isDir
+                ? `工作区目录: ${relPath} (${absPath})`
+                : `工作区文件: ${relPath} (${absPath})`,
+              mimeType: file.mimeType || guessMimeType(file.ext, isDir),
+            });
+          }
+        }
+      }
+
+      return [
+        { type: 'text', text: textLines.join('\n') },
+        ...resourceLinks,
+      ];
+    }
+
+    async function handleBridgeMessage(event) {
+      if (event.source !== studioFrame.contentWindow) return;
+      if (state.studioOrigin && event.origin !== state.studioOrigin) return;
+      const data = event.data;
+      if (!data || typeof data !== 'object') return;
+
+      if (data.type === 'sidecar-bridge-hello') {
+        state.bridgeConnected = true;
+        if (state.fallbackTimer) {
+          clearTimeout(state.fallbackTimer);
+          state.fallbackTimer = null;
+        }
+        state.fallbackActive = false;
+        fallbackApp.classList.add('is-hidden');
+        studioShell.classList.remove('is-hidden');
+        studioLoading.classList.add('is-hidden');
+
+        pushThemeToStudio();
+        pushBridgeStateToStudio();
+        pushWorkspaceToStudio();
+        pushPendingOpenToStudio();
+        return;
+      }
+
+      if (data.type === 'toggle-aux-pane') {
+        const uri = data.payload?.uri;
+        if (typeof uri === 'string' && uri.startsWith('file://')) {
+          try {
+            await app.request(
+              {
+                method: 'com.google.antigravity/toggle-aux-pane',
+                params: { tabType: data.payload?.tabType || 'fileView', uri },
+              },
+              passthroughSchema
+            );
+          } catch {}
+        }
+        return;
+      }
+
+      if (data.type === 'sidecar-mcp-update-context') {
+        const requestId = data.requestId;
+        if (!state.canUpdateModelContext) {
+          postToStudio({
+            type: 'sidecar-mcp-ack',
+            requestId,
+            ok: false,
+            error: '当前面板不支持 updateModelContext',
+          });
+          return;
+        }
+        try {
+          const items = Array.isArray(data.payload?.items) ? data.payload.items : [];
+          const content = buildModelContextContent(items);
+          await app.updateModelContext({ content });
+          postToStudio({
+            type: 'sidecar-mcp-ack',
+            requestId,
+            ok: true,
+            result: { count: items.length },
+          });
+        } catch (err) {
+          postToStudio({
+            type: 'sidecar-mcp-ack',
+            requestId,
+            ok: false,
+            error: err?.message || 'updateModelContext failed',
+          });
+        }
+        return;
+      }
+
+      if (data.type === 'sidecar-mcp-send-message') {
+        const requestId = data.requestId;
+        if (!state.canSendMessage) {
+          postToStudio({
+            type: 'sidecar-mcp-ack',
+            requestId,
+            ok: false,
+            error: '当前面板不支持直接发送消息',
+          });
+          return;
+        }
+        try {
+          const text = String(data.payload?.message || '').trim();
+          if (!text) throw new Error('消息内容为空');
+          await app.sendMessage({
+            role: 'user',
+            content: [{ type: 'text', text }],
+          });
+          postToStudio({
+            type: 'sidecar-mcp-ack',
+            requestId,
+            ok: true,
+            result: { sent: true },
+          });
+        } catch (err) {
+          postToStudio({
+            type: 'sidecar-mcp-ack',
+            requestId,
+            ok: false,
+            error: err?.message || 'sendMessage failed',
+          });
+        }
+      }
+    }
+
+    window.addEventListener('message', (event) => {
+      void handleBridgeMessage(event);
+    });
+
+    function enterFallbackMode(reason) {
+      state.fallbackActive = true;
+      studioShell.classList.add('is-hidden');
+      fallbackApp.classList.remove('is-hidden');
+      fallbackReason.textContent = reason || '当前宿主限制内嵌工作台，已切换至轻量文件引用模式';
+      renderFallbackAll();
+    }
+
+    function mountStudioIframe(url, origin) {
+      if (url) state.iframeUrl = url;
+      if (origin) state.studioOrigin = origin;
+
+      if (!state.iframeUrl) {
+        enterFallbackMode('未检测到内嵌工作台地址，已切换至轻量文件引用模式');
+        return;
+      }
+
+      if (studioFrame.getAttribute('src') === state.iframeUrl && state.bridgeConnected) {
+        return;
+      }
+
+      state.bridgeConnected = false;
+      fallbackApp.classList.add('is-hidden');
+      studioShell.classList.remove('is-hidden');
+      studioLoading.classList.remove('is-hidden');
+      studioLoadingText.textContent = '正在加载 Sidecar View 完整工作台...';
+
+      if (state.fallbackTimer) clearTimeout(state.fallbackTimer);
+      state.fallbackTimer = setTimeout(() => {
+        if (!state.bridgeConnected) {
+          enterFallbackMode('内嵌工作台响应超时（可能被宿主 CSP 拦截），已自动切换至轻量文件引用模式');
+        }
+      }, 4500);
+
+      studioFrame.src = state.iframeUrl;
+    }
+
+    retryStudioBtn.addEventListener('click', () => {
+      studioFrame.removeAttribute('src');
+      mountStudioIframe(state.iframeUrl, state.studioOrigin);
+    });
+
+    // ---------- Fallback Lightweight Picker ----------
+    function setFallbackStatus(text, ready = false) {
+      fbStatusText.textContent = text;
+      fbStatusPill.classList.toggle('is-ready', ready);
+    }
+
+    function renderFallbackPills() {
+      const items = Array.from(state.selected.values());
+      fbSelectedCount.textContent = String(items.length);
+      fbClearBtn.disabled = items.length === 0;
+      if (!items.length) {
+        fbPillsWrap.innerHTML = '<span style="color:var(--fg-muted);font-size:11.5px;">勾选下方文件即可挂入输入框引用胶囊</span>';
+        return;
+      }
+      fbPillsWrap.innerHTML = '';
+      for (const item of items) {
+        const pill = document.createElement('span');
+        pill.className = 'ref-pill';
+        const label = document.createElement('span');
+        label.textContent = `@${item.relPath || item.name}`;
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'ref-pill-remove';
+        rm.textContent = '×';
+        rm.addEventListener('click', () => {
+          state.selected.delete(item.path);
+          renderFallbackPills();
+          renderFallbackTree();
+          void syncFallbackContext();
+        });
+        pill.append(label, rm);
+        fbPillsWrap.appendChild(pill);
+      }
+    }
+
+    async function syncFallbackContext() {
+      if (!state.canUpdateModelContext) return;
+      const items = Array.from(state.selected.values()).map((it) => ({
+        kind: 'file-ref',
+        file: it,
+      }));
+      try {
+        await app.updateModelContext({ content: buildModelContextContent(items) });
+        setFallbackStatus(items.length ? `已挂载 ${items.length} 项` : '已就绪', true);
+      } catch (err) {
+        setFallbackStatus(err?.message || '同步失败', false);
+      }
+    }
+
+    function renderFallbackTree() {
+      fbTreeEl.innerHTML = '';
+      if (!state.activeRoot) {
+        fbTreeEl.innerHTML = '<div class="empty-state">暂未检测到活跃工作区</div>';
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      const renderItem = (item, depth, isSearch) => {
+        const row = document.createElement('div');
+        const checked = state.selected.has(item.path);
+        row.className = `tree-row${checked ? ' is-selected' : ''}${item.gitIgnored ? ' is-gitignored' : ''}`;
+        row.style.paddingLeft = `${6 + depth * 14}px`;
+
+        const arrow = document.createElement('span');
+        arrow.className = 'tree-arrow';
+        if (item.isDir && !isSearch) arrow.textContent = state.expandedDirs.has(item.path) ? '▾' : '▸';
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'tree-check';
+        cb.checked = checked;
+        cb.addEventListener('click', (e) => e.stopPropagation());
+        cb.addEventListener('change', () => {
+          if (cb.checked) state.selected.set(item.path, item);
+          else state.selected.delete(item.path);
+          renderFallbackPills();
+          renderFallbackTree();
+          void syncFallbackContext();
+        });
+
+        const icon = document.createElement('span');
+        icon.className = 'tree-icon';
+        icon.textContent = item.isDir ? '📁' : '📄';
+
+        const name = document.createElement('span');
+        name.className = 'tree-name';
+        name.textContent = item.name;
+        row.append(arrow, cb, icon, name);
+
+        if (isSearch && item.relPath && item.relPath !== item.name) {
+          const sub = document.createElement('span');
+          sub.className = 'tree-sub';
+          sub.textContent = item.relPath;
+          row.appendChild(sub);
+        }
+
+        row.addEventListener('click', async () => {
+          if (item.isDir && !isSearch) {
+            if (state.expandedDirs.has(item.path)) {
+              state.expandedDirs.delete(item.path);
+              renderFallbackTree();
+            } else {
+              state.expandedDirs.add(item.path);
+              if (!state.dirCache.has(item.path)) {
+                const res = await app.callServerTool({
+                  name: 'list_workspace_dir',
+                  arguments: { root: state.activeRoot, dir: item.path, showIgnored: state.showIgnored },
+                });
+                state.dirCache.set(item.path, res?.structuredContent?.items || []);
+              }
+              renderFallbackTree();
+            }
+          } else {
+            if (state.selected.has(item.path)) state.selected.delete(item.path);
+            else state.selected.set(item.path, item);
+            renderFallbackPills();
+            renderFallbackTree();
+            void syncFallbackContext();
+          }
+        });
+        frag.appendChild(row);
+      };
+
+      if (state.searchQuery.trim()) {
+        for (const it of state.searchItems) renderItem(it, 0, true);
+      } else {
+        const walk = (dir, depth) => {
+          for (const it of state.dirCache.get(dir) || []) {
+            renderItem(it, depth, false);
+            if (it.isDir && state.expandedDirs.has(it.path)) walk(it.path, depth + 1);
+          }
+        };
+        walk(state.activeRoot, 0);
+      }
+      fbTreeEl.appendChild(frag);
+    }
+
+    function renderFallbackAll() {
+      renderFallbackPills();
+      renderFallbackTree();
+    }
+
+    fbClearBtn.addEventListener('click', () => {
+      state.selected.clear();
+      renderFallbackPills();
+      renderFallbackTree();
+      void syncFallbackContext();
+    });
+
+    fbToggleIgnoredBtn.addEventListener('click', async () => {
+      state.showIgnored = !state.showIgnored;
+      fbToggleIgnoredBtn.classList.toggle('is-active', state.showIgnored);
+      state.dirCache.clear();
+      if (state.activeRoot) {
+        const res = await app.callServerTool({
+          name: 'list_workspace_dir',
+          arguments: { root: state.activeRoot, dir: state.activeRoot, showIgnored: state.showIgnored },
+        });
+        state.dirCache.set(state.activeRoot, res?.structuredContent?.items || []);
+        renderFallbackTree();
+      }
+    });
+
+    fbRefreshBtn.addEventListener('click', async () => {
+      const res = await app.callServerTool({ name: 'sync_workspace_roots', arguments: {} });
+      applyToolPayload(res?.structuredContent);
+    });
+
+    fbSearchInput.addEventListener('input', () => {
+      state.searchQuery = fbSearchInput.value || '';
+      if (state.searchTimer) clearTimeout(state.searchTimer);
+      state.searchTimer = setTimeout(async () => {
+        const q = state.searchQuery.trim();
+        if (!q || !state.activeRoot) {
+          state.searchItems = [];
+          renderFallbackTree();
+          return;
+        }
+        const res = await app.callServerTool({
+          name: 'search_workspace_files',
+          arguments: { root: state.activeRoot, query: q, showIgnored: state.showIgnored, limit: 100 },
+        });
+        state.searchItems = res?.structuredContent?.items || [];
+        renderFallbackTree();
+      }, 180);
+    });
+
+    // ---------- Host Context & Tool Result Handling ----------
+    function applyHostContext(ctx) {
+      if (!ctx) return;
+      if (ctx.theme) {
+        state.hostTheme = ctx.theme;
+        applyDocumentTheme(ctx.theme);
+      }
+      if (ctx.styles?.variables) {
+        state.hostVars = { ...ctx.styles.variables };
+        applyHostStyleVariables(ctx.styles.variables);
+      }
+      pushThemeToStudio();
+    }
+
+    function applyToolPayload(sc) {
+      if (!sc || typeof sc !== 'object') return;
+      if (Array.isArray(sc.roots) && sc.roots.length) {
+        state.roots = sc.roots;
+      }
+      if (typeof sc.activeRoot === 'string' && sc.activeRoot) {
+        state.activeRoot = sc.activeRoot;
+      }
+      if (Array.isArray(sc.items) && state.activeRoot) {
+        if (sc.query) {
+          state.searchQuery = sc.query;
+          state.searchItems = sc.items;
+        } else {
+          state.dirCache.set(state.activeRoot, sc.items);
+        }
+      }
+      if (sc.file || sc.query) {
+        state.pendingOpen = {
+          path: sc.file || '',
+          query: sc.query || '',
+        };
+      }
+      if (sc.iframeUrl) {
+        mountStudioIframe(sc.iframeUrl, sc.studioOrigin || state.studioOrigin);
+      }
+      pushWorkspaceToStudio();
+      pushPendingOpenToStudio();
+      if (state.fallbackActive) {
+        renderFallbackAll();
+      }
+    }
+
+    app.onhostcontextchanged = (ctx) => applyHostContext(ctx);
+    app.ontoolresult = (result) => applyToolPayload(result?.structuredContent);
+
+    async function boot() {
+      // 立即开始加载内嵌 Sidecar View iframe，减少首屏等待
+      if (state.iframeUrl) {
+        mountStudioIframe(state.iframeUrl, state.studioOrigin);
+      }
+      try {
+        await app.connect();
+        applyHostContext(app.getHostContext());
+        const caps = app.getHostCapabilities() || {};
+        state.canUpdateModelContext = Boolean(caps.updateModelContext);
+        state.canSendMessage = Boolean(caps.message);
+        setFallbackStatus(state.canUpdateModelContext ? '已就绪' : '仅浏览', state.canUpdateModelContext);
+        pushBridgeStateToStudio();
+
+        if (!state.roots.length) {
+          const res = await app.callServerTool({ name: 'sync_workspace_roots', arguments: {} });
+          applyToolPayload(res?.structuredContent);
+        }
+      } catch (err) {
+        setFallbackStatus(err?.message || '连接失败', false);
+      }
+    }
+
+    void boot();
+  </script>
+</body>
+</html>

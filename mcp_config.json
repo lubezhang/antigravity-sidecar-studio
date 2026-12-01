@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "files": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/file-ref-server.mjs",
+        "--data-dir=${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

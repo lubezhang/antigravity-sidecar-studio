@@ -762,11 +762,12 @@
   function makeTreeRow(item, depth, isSearchResult = false) {
     const row = document.createElement('div');
     const activeKey = pathKey(state.activeFile?.path);
+    const isMounted = isFileMountedInStaged(item.path);
     row.className = `ws-tree-row ${item.ignored ? 'is-ignored' : ''} ${
       item.gitIgnored ? 'is-gitignored' : ''
     } ${
       Boolean(activeKey) && activeKey === pathKey(item.path) ? 'is-active' : ''
-    }`;
+    } ${isMounted ? 'is-ref-mounted' : ''}`;
     row.dataset.path = item.path;
     row.style.paddingLeft = `${8 + depth * 14}px`;
     row.title = item.gitIgnored ? `${item.path}（已由 .gitignore 忽略）` : item.path;
@@ -813,9 +814,13 @@
 
     const btnRef = document.createElement('button');
     btnRef.type = 'button';
-    btnRef.className = 'ws-tree-mini-btn';
-    btnRef.textContent = '引用';
-    btnRef.title = '加入暂存篮并复制 @相对路径（可在输入框粘贴或右上角合并发送）';
+    btnRef.className = `ws-tree-mini-btn ws-tree-ref-btn${isMounted ? ' is-mounted' : ''}`;
+    btnRef.textContent = isMounted ? '✓ 已引' : '引用';
+    btnRef.title = canMountInputPills()
+      ? isMounted
+        ? '点击从输入框引用胶囊移除'
+        : '一键挂载到输入框引用胶囊'
+      : '加入暂存篮并复制 @相对路径（可在输入框粘贴或右上角合并发送）';
     btnRef.addEventListener('click', (e) => {
       e.stopPropagation();
       addFileToInputReference(item);
@@ -1110,6 +1115,15 @@
         .map((s) => s.trim())
         .filter(Boolean);
       el.classList.toggle('is-hidden', !scopes.includes(scope));
+    }
+    const refMenuLabel = menu.querySelector('button[data-action="ref-input"] span:last-child');
+    if (refMenuLabel) {
+      if (canMountInputPills()) {
+        const mounted = isFileMountedInStaged(item?.path || item?.uri);
+        refMenuLabel.textContent = mounted ? '取消输入框引用' : '挂载到输入框引用';
+      } else {
+        refMenuLabel.textContent = '加入引用篮并复制 @路径';
+      }
     }
     motionOpen(menu);
     const menuW = Math.max(menu.offsetWidth || 205, 195);
@@ -1833,7 +1847,10 @@
   async function sendToAgent(message) {
     try {
       let result;
-      if (global.sidecar?.agent?.sendMessage && state.conversationId) {
+      if (
+        global.sidecar?.agent?.sendMessage &&
+        (state.conversationId || global.sidecar?.mcp?.canSendMessage?.())
+      ) {
         result = await global.sidecar.agent.sendMessage(message, state.conversationId);
       } else {
         result = await postJson('/api/agent/send', {
@@ -1866,13 +1883,151 @@
     return encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
   }
 
+  function canMountInputPills() {
+    return Boolean(global.sidecar?.mcp?.canUpdateModelContext?.());
+  }
+
+  function isFileMountedInStaged(filePathOrUri) {
+    const targetKey = pathKey(filePathOrUri);
+    if (!targetKey) return false;
+    return state.stagedComments.some(
+      (entry) => entry.kind === 'file-ref' && pathKey(entry.file?.path || entry.file?.uri) === targetKey
+    );
+  }
+
+  let mcpSyncSeq = 0;
+  let mcpCommentDebounce = null;
+  async function syncInputContextPills({ silent = false } = {}) {
+    if (!canMountInputPills()) return { ok: false, skipped: true };
+    const seq = ++mcpSyncSeq;
+    try {
+      const res = await global.sidecar.mcp.updateModelContext({
+        items: state.stagedComments.map((item) => ({
+          kind: item.kind,
+          locationLabel: item.locationLabel || '',
+          text: item.text || '',
+          comment: item.comment || '',
+          file: item.file || {},
+        })),
+      });
+      if (seq !== mcpSyncSeq) return { ok: true, stale: true };
+      return { ok: true, count: res?.count ?? state.stagedComments.length };
+    } catch (err) {
+      if (!silent) {
+        showToast(`输入框引用同步失败: ${err?.message || String(err)}`, 3000);
+      }
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  function syncRefButtonsUi() {
+    const mcpReady = canMountInputPills();
+    const mountedKeys = new Set(
+      state.stagedComments
+        .filter((entry) => entry.kind === 'file-ref')
+        .map((entry) => pathKey(entry.file?.path || entry.file?.uri))
+        .filter(Boolean)
+    );
+
+    for (const row of document.querySelectorAll('#treeContainer .ws-tree-row')) {
+      const k = pathKey(row.dataset.path);
+      const mounted = Boolean(k && mountedKeys.has(k));
+      row.classList.toggle('is-ref-mounted', mounted);
+      const btn = row.querySelector('.ws-tree-ref-btn');
+      if (btn) {
+        btn.classList.toggle('is-mounted', mounted);
+        btn.textContent = mounted ? '✓ 已引' : '引用';
+        btn.title = mcpReady
+          ? mounted
+            ? '点击从输入框引用胶囊移除'
+            : '一键挂载到输入框引用胶囊'
+          : '加入暂存篮并复制 @相对路径（可在输入框粘贴或右上角合并发送）';
+      }
+    }
+
+    const previewBtn = $('previewSendPathBtn');
+    if (previewBtn) {
+      const activeMounted = Boolean(state.activeFile && isFileMountedInStaged(state.activeFile.path));
+      previewBtn.classList.toggle('is-active', activeMounted);
+      previewBtn.textContent = activeMounted ? '✓ 已引用' : '引用';
+      previewBtn.title = mcpReady
+        ? activeMounted
+          ? '点击从输入框引用胶囊移除当前文件'
+          : '一键挂载当前文件到输入框引用胶囊'
+        : '加入暂存篮并复制 @相对路径（可在输入框直接粘贴，或右上角合并发送）';
+    }
+
+    const stagedLabel = document.querySelector('#stagedCommentsBtn .ws-staged-label');
+    if (stagedLabel) {
+      stagedLabel.textContent = mcpReady ? '输入框引用' : '待发批注';
+    }
+    const stagedTitleLabel = document.querySelector('#stagedCommentsPopover .ws-staged-title > span:nth-of-type(2)');
+    if (stagedTitleLabel) {
+      stagedTitleLabel.textContent = mcpReady ? '已挂入输入框引用' : '待发批注';
+    }
+  }
+
   async function addFileToInputReference(file) {
     if (!file?.path && !file?.uri) return false;
     const label = file.relPath || file.name || file.path;
     const atRef = `@${label}`;
     const uri = toLocalFileUri(file);
+    const mcpReady = canMountInputPills();
 
-    // 1. 复制 @相对路径 到剪贴板，方便直接切回输入框粘贴
+    const targetKey = pathKey(file.path || uri);
+    const existingIdx = state.stagedComments.findIndex(
+      (entry) => entry.kind === 'file-ref' && pathKey(entry.file?.path || entry.file?.uri) === targetKey
+    );
+
+    // 原生 MCP 胶囊模式：支持在文件树/预览栏一键挂载或取消挂载
+    if (mcpReady) {
+      if (existingIdx !== -1) {
+        state.stagedComments.splice(existingIdx, 1);
+        saveStagedComments();
+        renderStagedCommentsUi();
+        const synced = await syncInputContextPills();
+        if (synced.ok) {
+          showToast(`已从输入框引用移除 ${atRef}`, 2200);
+        }
+        return synced.ok;
+      }
+
+      if (state.stagedComments.length >= MAX_STAGED_COMMENTS) {
+        showToast(`引用列表已满 ${MAX_STAGED_COMMENTS} 条，请先清理`, 3000);
+        return false;
+      }
+
+      const entry = normalizeStagedItem({
+        kind: 'file-ref',
+        file: {
+          ...file,
+          uri,
+          isDir: Boolean(file.isDir),
+        },
+        locationLabel: file.isDir ? '目录引用' : '文件引用',
+        text: file.path && file.path !== label ? `${atRef}\n${file.path}` : atRef,
+        comment: '',
+      });
+      if (!entry) return false;
+      state.stagedComments.push(entry);
+      saveStagedComments();
+      renderStagedCommentsUi();
+
+      const btn = $('stagedCommentsBtn');
+      if (btn && !btn.classList.contains('is-hidden')) {
+        btn.classList.remove('is-pulse');
+        void btn.offsetWidth;
+        btn.classList.add('is-pulse');
+      }
+
+      const synced = await syncInputContextPills();
+      if (synced.ok) {
+        showToast(`已挂载 ${atRef} 到输入框引用胶囊（共 ${state.stagedComments.length} 项）`, 2600);
+      }
+      return synced.ok;
+    }
+
+    // 兼容独立 Sidecar 降级模式：复制 @相对路径 + 加入右上角暂存篮
     let copied = false;
     try {
       await navigator.clipboard.writeText(atRef);
@@ -1881,15 +2036,9 @@
       copied = false;
     }
 
-    // 2. 加入右上角「待发批注/引用」暂存篮（同路径自动去重）
-    const targetKey = pathKey(file.path || uri);
-    const existing = state.stagedComments.find(
-      (entry) => entry.kind === 'file-ref' && pathKey(entry.file?.path || entry.file?.uri) === targetKey
-    );
-
     let stagedAdded = false;
     let stagedFull = false;
-    if (!existing) {
+    if (existingIdx === -1) {
       if (state.stagedComments.length >= MAX_STAGED_COMMENTS) {
         stagedFull = true;
       } else {
@@ -1929,7 +2078,7 @@
       );
       return copied;
     }
-    if (existing) {
+    if (existingIdx !== -1) {
       showToast(
         copied
           ? `已在暂存篮中，已重新复制 ${atRef}`
@@ -2087,6 +2236,7 @@
     for (const row of document.querySelectorAll('.ws-tree-row')) {
       row.classList.toggle('is-active', Boolean(activeTreeKey) && pathKey(row.dataset.path) === activeTreeKey);
     }
+    syncRefButtonsUi();
     renderProducedStrip();
     // 切换文件后自动把当前激活标签滚动到可视区，避免标签过多时看不到当前项
     const activePill = $('producedList')?.querySelector('.ws-doc-pill.is-active');
@@ -2420,8 +2570,6 @@
 
     if (pathKey(matchedRoot.path) !== pathKey(state.activeRoot)) {
       state.activeRoot = matchedRoot.path;
-      const sel = $('rootSelector');
-      if (sel) sel.value = matchedRoot.path;
       state.expandedDirs.clear();
       state.dirCache.clear();
       state.watchRev = 0;
@@ -2704,9 +2852,10 @@
     if (n <= 1) resetStagedClearConfirm();
     const btn = $('stagedCommentsBtn');
     btn.classList.toggle('is-hidden', n === 0);
-    btn.setAttribute('aria-label', `待发批注（${n} 条）`);
+    btn.setAttribute('aria-label', `${canMountInputPills() ? '输入框引用' : '待发批注'}（${n} 条）`);
     $('stagedCommentsCount').textContent = String(n);
     $('stagedCommentsTitleCount').textContent = String(n);
+    syncRefButtonsUi();
     if (lastRenderedStagedCount !== null && n !== lastRenderedStagedCount && n > 0) {
       global.WSPrismMotion?.popBadge?.($('stagedCommentsCount'));
       global.WSPrismMotion?.popBadge?.($('stagedCommentsTitleCount'));
@@ -2765,6 +2914,7 @@
         state.stagedComments = state.stagedComments.filter((entry) => entry.id !== item.id);
         saveStagedComments();
         renderStagedCommentsUi();
+        void syncInputContextPills();
         if (!state.stagedComments.length) closeStagedPopover();
       });
       head.append(number, source, remove);
@@ -2781,6 +2931,12 @@
       input.addEventListener('input', () => {
         item.comment = input.value;
         saveStagedComments();
+        if (canMountInputPills()) {
+          if (mcpCommentDebounce) clearTimeout(mcpCommentDebounce);
+          mcpCommentDebounce = setTimeout(() => {
+            void syncInputContextPills({ silent: true });
+          }, 260);
+        }
       });
       card.append(head, excerpt, input);
       list.appendChild(card);
@@ -2830,12 +2986,17 @@
     state.pendingQuote = null;
     motionClose($('quoteModal'));
     renderStagedCommentsUi();
+    void syncInputContextPills();
     const btn = $('stagedCommentsBtn');
     btn.classList.remove('is-pulse');
     void btn.offsetWidth;
     btn.classList.add('is-pulse');
     btn.focus();
-    showToast(`已暂存第 ${state.stagedComments.length} 条批注（点击右上角「待发批注」查看或合并发送）`);
+    showToast(
+      canMountInputPills()
+        ? `已挂载第 ${state.stagedComments.length} 条引用到输入框胶囊`
+        : `已暂存第 ${state.stagedComments.length} 条批注（点击右上角「待发批注」查看或合并发送）`
+    );
   });
 
   $('stagedCommentsBtn').addEventListener('click', () => {
@@ -2859,8 +3020,9 @@
     state.stagedComments = [];
     saveStagedComments();
     renderStagedCommentsUi();
+    void syncInputContextPills();
     closeStagedPopover();
-    showToast('已清空待发批注');
+    showToast(canMountInputPills() ? '已清空输入框引用胶囊' : '已清空待发批注');
   });
 
   $('stagedCommentsCopyBtn').addEventListener('click', () => {
@@ -2890,6 +3052,7 @@
     if (noteInput.value === note) noteInput.value = '';
     saveStagedComments();
     renderStagedCommentsUi();
+    void syncInputContextPills({ silent: true });
     closeStagedPopover();
   });
 
@@ -3615,23 +3778,13 @@
 
       state.roots = res.roots || [];
 
-      const sel = $('rootSelector');
-      sel.innerHTML = '';
-      for (const r of state.roots) {
-        const opt = document.createElement('option');
-        opt.value = r.path;
-        opt.textContent = r.name;
-        sel.appendChild(opt);
-      }
-      sel.classList.toggle('is-hidden', state.roots.length <= 1);
-
-      if (!state.roots.some((r) => r.path === state.activeRoot)) {
-        state.activeRoot = state.roots[0]?.path || '';
+      const nextPrimaryRoot = state.roots[0]?.path || '';
+      if (!state.roots.some((r) => r.path === state.activeRoot) || state.activeRoot !== nextPrimaryRoot) {
+        state.activeRoot = nextPrimaryRoot;
         state.expandedDirs.clear();
         state.dirCache.clear();
         state.watchRev = 0;
       }
-      if (state.activeRoot) sel.value = state.activeRoot;
 
       await reloadExpandedDirs();
       await pollProducedDocs();
@@ -3643,17 +3796,39 @@
     }
   }
 
-  $('rootSelector').addEventListener('change', async (e) => {
-    state.activeRoot = e.target.value;
-    state.expandedDirs.clear();
-    state.dirCache.clear();
-    state.watchRev = 0;
-    await reloadExpandedDirs();
-  });
+  let activeWorkspacePollInFlight = false;
+  async function pollActiveWorkspace({ force = false } = {}) {
+    if (activeWorkspacePollInFlight) return;
+    if (!force && document.visibilityState === 'hidden') return;
+    activeWorkspacePollInFlight = true;
+    try {
+      const res = await fetchJson(`/api/workspace/active${force ? '?force=1' : ''}`);
+      const nextRoots = Array.isArray(res?.roots) ? res.roots : [];
+      const nextConvId = typeof res?.conversationId === 'string' ? res.conversationId.trim() : '';
+      if (nextConvId && nextConvId !== state.conversationId) {
+        state.conversationId = nextConvId;
+        loadStagedComments();
+        if (state.mode === 'trajectory') {
+          trajectoryCtrl?.refresh?.({ force: true });
+        }
+      }
+      if (nextRoots.length > 0) {
+        const nextPrimary = nextRoots[0]?.path || '';
+        if (nextPrimary && pathKey(nextPrimary) !== pathKey(state.activeRoot)) {
+          await applyWorkspaceUris(nextRoots.map((r) => r.uri || r.path).filter(Boolean));
+        }
+      }
+    } catch {} finally {
+      activeWorkspacePollInFlight = false;
+    }
+  }
 
   $('globalRefreshBtn').addEventListener('click', async () => {
     global.WSPrismMotion?.triggerRefreshSpin?.($('globalRefreshBtn'));
     if (await reloadIfBackendOrVendorUpdated()) return;
+    if (global.sidecar?.mcp?.isBridge) {
+      await pollActiveWorkspace({ force: true });
+    }
     await reloadExpandedDirs();
     await pollProducedDocs();
     if (state.activeFile) await openFilePreview(state.activeFile, { preserveState: true });
@@ -4316,6 +4491,31 @@
       await pollProducedDocs();
     }
 
+    if (global.sidecar?.mcp?.isBridge) {
+      await pollActiveWorkspace({ force: true });
+    }
+
+    if (global.sidecar?.mcp?.onStateChange) {
+      global.sidecar.mcp.onStateChange(() => {
+        syncRefButtonsUi();
+      });
+    }
+    if (global.sidecar?.mcp?.onOpenFile) {
+      global.sidecar.mcp.onOpenFile(async (payload) => {
+        if (!payload || typeof payload !== 'object') return;
+        if (typeof payload.query === 'string' && payload.query.trim()) {
+          const searchEl = $('treeSearchInput');
+          if (searchEl) {
+            searchEl.value = payload.query.trim();
+            searchEl.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        }
+        if (typeof payload.path === 'string' && payload.path.trim()) {
+          await openDeepLinkFile(payload.path.trim());
+        }
+      });
+    }
+
     if (initialFileParam) {
       await openDeepLinkFile(initialFileParam);
       state.hasInitialFileParam = false;
@@ -4335,6 +4535,9 @@
       setInterval(pollWatchState, 2500),
       setInterval(pollProducedDocs, 3500)
     );
+    if (global.sidecar?.mcp?.isBridge) {
+      state.pollTimers.push(setInterval(() => pollActiveWorkspace({ force: false }), 1500));
+    }
 
     global.addEventListener('pagehide', () => {
       global.removeEventListener('popstate', onPopState);
