@@ -2047,6 +2047,11 @@ async function runSelfTests() {
     assert.equal(healthJson.missingVendorCount, 0, 'Healthy studio must report 0 missing vendors');
     assert.deepEqual(healthJson.missingVendorAssets, [], 'Healthy studio must report empty missingVendorAssets');
 
+    const rMermaid = await fetch(`${base}/vendor/mermaid.min.js`);
+    assert.equal(rMermaid.status, 200, '/vendor/mermaid.min.js must be served offline');
+    assert.match(rMermaid.headers.get('content-type') || '', /javascript/);
+    assert.ok((await rMermaid.arrayBuffer()).byteLength > 100000);
+
     // UI preferences (defaults, authentication, validation, and disk persistence).
     const prefsUrl = `${base}/api/ui/prefs`;
     const getUiPrefs = async () => {
@@ -3087,8 +3092,10 @@ async function runSelfTests() {
       assert.equal(rDegHealthBefore.status, 200);
       const degHealthBefore = await rDegHealthBefore.json();
       assert.equal(degHealthBefore.vendorReady, false);
-      assert.equal(degHealthBefore.missingVendorCount, 15);
-      assert.equal(degHealthBefore.missingVendorAssets.length, 15);
+      const manifest = getVendorManifest(degradedStudioDir);
+      const expectedVendorCount = manifest.vendorFiles.length + manifest.vendorDirs.length;
+      assert.equal(degHealthBefore.missingVendorCount, expectedVendorCount);
+      assert.equal(degHealthBefore.missingVendorAssets.length, expectedVendorCount);
       for (const route of degHealthBefore.missingVendorAssets) {
         assert.ok(route.startsWith('/vendor/'), `missingVendorAssets must only expose logical route: ${route}`);
         assert.equal(route.includes('\\'), false, 'missingVendorAssets must not expose Windows paths');
@@ -3097,6 +3104,7 @@ async function runSelfTests() {
       for (const route of [
         '/vendor/docx-preview.min.js',
         '/vendor/jszip.min.js',
+        '/vendor/mermaid.min.js',
         '/vendor/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap',
       ]) {
         const res = await fetch(`${degradedBase}${route}`);
@@ -3113,7 +3121,6 @@ async function runSelfTests() {
       }
 
       // Populate vendor files on disk WITHOUT restarting degradedStudio
-      const manifest = getVendorManifest(degradedStudioDir);
       for (const [route, diskPath] of manifest.vendorFiles) {
         mkdirSync(dirname(diskPath), { recursive: true });
         const content = route.endsWith('.js')

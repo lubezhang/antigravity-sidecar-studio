@@ -8,6 +8,96 @@
     return f(url, options);
   }
 
+  let mermaidLoadPromise = null;
+  let mermaidRenderChain = Promise.resolve();
+  let mermaidIdSeq = 0;
+
+  function loadMermaidLibrary() {
+    if (global.mermaid && typeof global.mermaid.render === 'function') {
+      return Promise.resolve(global.mermaid);
+    }
+    if (mermaidLoadPromise) return mermaidLoadPromise;
+    mermaidLoadPromise = new Promise((resolve, reject) => {
+      let scriptExecError = '';
+      const onWinError = (e) => {
+        if (e && (!e.filename || String(e.filename).includes('mermaid'))) {
+          scriptExecError = e.message || (e.error && e.error.message) || scriptExecError;
+        }
+      };
+      global.addEventListener('error', onWinError);
+      const cleanup = () => global.removeEventListener('error', onWinError);
+
+      const script = document.createElement('script');
+      script.src = '/vendor/mermaid.min.js';
+      script.async = true;
+      script.onload = () => {
+        cleanup();
+        const lib = global.mermaid?.render ? global.mermaid : global.mermaid?.default;
+        if (lib && typeof lib.render === 'function') {
+          resolve(lib);
+        } else {
+          mermaidLoadPromise = null;
+          reject(
+            new Error(
+              scriptExecError
+                ? `Mermaid 脚本初始化异常: ${scriptExecError}`
+                : 'Mermaid 脚本已加载但未导出全局渲染接口'
+            )
+          );
+        }
+      };
+      script.onerror = () => {
+        cleanup();
+        mermaidLoadPromise = null;
+        reject(new Error('离线 Mermaid 渲染引擎 (/vendor/mermaid.min.js) 加载失败'));
+      };
+      document.head.appendChild(script);
+    });
+    return mermaidLoadPromise;
+  }
+
+  function currentMermaidThemeName() {
+    return document.documentElement.dataset.theme === 'light' ? 'default' : 'dark';
+  }
+
+  function renderMermaidSvg(sourceCode, themeName) {
+    const task = mermaidRenderChain.then(async () => {
+      const mermaid = await loadMermaidLibrary();
+      const renderId = `ws-mermaid-${++mermaidIdSeq}`;
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'strict',
+        theme: themeName,
+        suppressErrorRendering: true,
+        flowchart: { htmlLabels: true, curve: 'basis' },
+        fontFamily: 'var(--ws-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif)',
+      });
+      try {
+        const res = await mermaid.render(renderId, sourceCode);
+        return typeof res === 'string' ? res : res?.svg || '';
+      } catch (err) {
+        try {
+          document.getElementById(`d${renderId}`)?.remove();
+          document.getElementById(renderId)?.remove();
+        } catch {}
+        throw err;
+      }
+    });
+    mermaidRenderChain = task.catch(() => {});
+    return task;
+  }
+
+  function isMermaidCodeElement(codeEl) {
+    if (!codeEl) return false;
+    for (const cls of codeEl.classList || []) {
+      const lower = String(cls).toLowerCase();
+      if (lower === 'language-mermaid' || lower === 'lang-mermaid' || lower === 'mermaid') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function escapeHtml(str) {
     return String(str ?? '').replace(/[&<>"']/g, (c) => ({
       '&': '&amp;',
@@ -226,10 +316,15 @@
     let keyHandler = null;
     let disposeLiveView = null;
     let flushActiveLiveBlock = null;
+    let mermaidThemeObserver = null;
 
     const textDestroy = () => {
       destroyed = true;
       disposeLiveView?.();
+      if (mermaidThemeObserver) {
+        mermaidThemeObserver.disconnect();
+        mermaidThemeObserver = null;
+      }
       if (autoSaveTimer) clearTimeout(autoSaveTimer);
       if (splitPreviewTimer) clearTimeout(splitPreviewTimer);
       if (justSavedTimer) clearTimeout(justSavedTimer);
@@ -419,16 +514,183 @@
         }
       }
 
-      if (global.hljs) {
-        for (const block of frag.querySelectorAll('pre code')) {
+      const mermaidPreList = [];
+      for (const codeEl of frag.querySelectorAll('pre > code')) {
+        if (isMermaidCodeElement(codeEl)) {
+          mermaidPreList.push({ pre: codeEl.parentElement, code: codeEl.textContent || '' });
+        } else if (global.hljs) {
           try {
-            global.hljs.highlightElement(block);
+            global.hljs.highlightElement(codeEl);
           } catch {}
         }
       }
 
+      const mermaidCards = [];
+      for (const { pre, code } of mermaidPreList) {
+        const trimmed = code.trim();
+        const card = document.createElement('div');
+        card.className = 'ws-mermaid-block';
+        card.dataset.mermaidSource = trimmed;
+
+        const bar = document.createElement('div');
+        bar.className = 'ws-mermaid-toolbar';
+        const title = document.createElement('span');
+        title.className = 'ws-mermaid-title';
+        title.textContent = 'Mermaid 图表';
+
+        const actions = document.createElement('div');
+        actions.className = 'ws-mermaid-actions';
+
+        let zoomPct = 100;
+        const applyZoom = (svgEl) => {
+          if (!svgEl) return;
+          if (zoomPct === 100) {
+            svgEl.style.width = '';
+            svgEl.style.maxWidth = '100%';
+            svgEl.style.height = 'auto';
+          } else {
+            svgEl.style.maxWidth = 'none';
+            svgEl.style.width = `${zoomPct}%`;
+            svgEl.style.height = 'auto';
+          }
+        };
+
+        const zoomOutBtn = document.createElement('button');
+        zoomOutBtn.type = 'button';
+        zoomOutBtn.className = 'ws-mermaid-btn';
+        zoomOutBtn.textContent = '−';
+        zoomOutBtn.title = '缩小图表';
+
+        const zoomLabel = document.createElement('button');
+        zoomLabel.type = 'button';
+        zoomLabel.className = 'ws-mermaid-btn ws-mermaid-zoom-label';
+        zoomLabel.textContent = '100%';
+        zoomLabel.title = '重置缩放';
+
+        const zoomInBtn = document.createElement('button');
+        zoomInBtn.type = 'button';
+        zoomInBtn.className = 'ws-mermaid-btn';
+        zoomInBtn.textContent = '+';
+        zoomInBtn.title = '放大图表';
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'ws-mermaid-btn';
+        toggleBtn.textContent = '源码';
+        toggleBtn.title = '切换查看 Mermaid 源码 / 图表';
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'ws-mermaid-btn';
+        copyBtn.textContent = '复制';
+        copyBtn.title = '复制 Mermaid 源码';
+
+        actions.append(zoomOutBtn, zoomLabel, zoomInBtn, toggleBtn, copyBtn);
+        bar.append(title, actions);
+
+        const errorBox = document.createElement('div');
+        errorBox.className = 'ws-mermaid-error is-hidden';
+
+        const canvas = document.createElement('div');
+        canvas.className = 'ws-mermaid-canvas';
+        canvas.innerHTML = '<span class="ws-mermaid-loading">正在渲染 Mermaid 图表...</span>';
+
+        const sourcePre = document.createElement('pre');
+        sourcePre.className = 'ws-mermaid-source is-hidden';
+        const sourceCodeEl = document.createElement('code');
+        sourceCodeEl.textContent = trimmed;
+        sourcePre.appendChild(sourceCodeEl);
+
+        let showSource = false;
+        const syncMode = () => {
+          canvas.classList.toggle('is-hidden', showSource);
+          sourcePre.classList.toggle('is-hidden', !showSource);
+          toggleBtn.textContent = showSource ? '图表' : '源码';
+          toggleBtn.classList.toggle('is-active', showSource);
+        };
+
+        const updateZoom = (next) => {
+          zoomPct = Math.min(240, Math.max(50, next));
+          zoomLabel.textContent = `${zoomPct}%`;
+          applyZoom(canvas.querySelector('svg'));
+        };
+        zoomOutBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          updateZoom(zoomPct - 20);
+        });
+        zoomInBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          updateZoom(zoomPct + 20);
+        });
+        zoomLabel.addEventListener('click', (e) => {
+          e.stopPropagation();
+          updateZoom(100);
+        });
+        toggleBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          showSource = !showSource;
+          syncMode();
+        });
+        copyBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          try {
+            await navigator.clipboard.writeText(trimmed);
+            copyBtn.textContent = '✓ 已复制';
+            setTimeout(() => {
+              copyBtn.textContent = '复制';
+            }, 1300);
+          } catch {}
+        });
+
+        card._renderDiagram = async (themeName) => {
+          if (destroyed || !card.isConnected) return;
+          if (!trimmed) {
+            errorBox.textContent = 'Mermaid 代码块为空';
+            errorBox.classList.remove('is-hidden');
+            canvas.innerHTML = '';
+            return;
+          }
+          try {
+            const svg = await renderMermaidSvg(trimmed, themeName);
+            if (destroyed || !card.isConnected) return;
+            errorBox.classList.add('is-hidden');
+            errorBox.textContent = '';
+            canvas.innerHTML = svg;
+            applyZoom(canvas.querySelector('svg'));
+          } catch (err) {
+            if (destroyed || !card.isConnected) return;
+            const msg = String(err?.message || err || 'Mermaid 语法解析失败').trim();
+            errorBox.textContent = `Mermaid 渲染失败：${msg}`;
+            errorBox.classList.remove('is-hidden');
+            canvas.innerHTML = '';
+            showSource = true;
+            syncMode();
+          }
+        };
+
+        card.append(bar, errorBox, canvas, sourcePre);
+        pre.replaceWith(card);
+        mermaidCards.push(card);
+      }
+
       article.innerHTML = '';
       article.appendChild(frag);
+
+      if (mermaidCards.length > 0) {
+        const themeName = currentMermaidThemeName();
+        const schedule =
+          typeof global.requestAnimationFrame === 'function'
+            ? (fn) => global.requestAnimationFrame(fn)
+            : (fn) => queueMicrotask(fn);
+        schedule(() => {
+          if (destroyed) return;
+          for (const card of mermaidCards) {
+            if (card.isConnected && typeof card._renderDiagram === 'function') {
+              void card._renderDiagram(themeName);
+            }
+          }
+        });
+      }
     }
 
     const renderCodeView = () => {
@@ -1091,6 +1353,25 @@
       }
     };
     global.addEventListener('keydown', keyHandler);
+
+    if (isMarkdown && typeof MutationObserver === 'function') {
+      let lastMermaidTheme = currentMermaidThemeName();
+      mermaidThemeObserver = new MutationObserver(() => {
+        if (destroyed) return;
+        const nextTheme = currentMermaidThemeName();
+        if (nextTheme === lastMermaidTheme) return;
+        lastMermaidTheme = nextTheme;
+        for (const card of stageEl.querySelectorAll('.ws-mermaid-block')) {
+          if (typeof card._renderDiagram === 'function') {
+            void card._renderDiagram(nextTheme);
+          }
+        }
+      });
+      mermaidThemeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme'],
+      });
+    }
 
     updateSaveUi();
     syncToolbarActiveState();

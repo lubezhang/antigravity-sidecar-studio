@@ -19,8 +19,10 @@
     return out;
   }
 
+  // 使用 Object.seal 阻止向 Object.prototype 新增/删除属性（防原型污染），
+  // 同时避免 Object.freeze 的 Override Mistake 破坏第三方库（如 Mermaid/dayjs）在子类原型覆写 valueOf/toString。
   try {
-    Object.freeze(Object.prototype);
+    Object.seal(Object.prototype);
   } catch {}
 
   const MAX_XLSX_PARSE_BYTES = 32 * 1024 * 1024;

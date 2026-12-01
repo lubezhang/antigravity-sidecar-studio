@@ -59,6 +59,7 @@ export function getVendorManifest(studioDir) {
     ['/vendor/mammoth.browser.min.js', join(nm, 'mammoth', 'mammoth.browser.min.js')],
     ['/vendor/xlsx.full.min.js', join(nm, 'xlsx', 'dist', 'xlsx.full.min.js')],
     ['/vendor/marked.umd.js', join(nm, 'marked', 'lib', 'marked.umd.js')],
+    ['/vendor/mermaid.min.js', join(nm, 'mermaid', 'dist', 'mermaid.min.js')],
     ['/vendor/purify.min.js', join(nm, 'dompurify', 'dist', 'purify.min.js')],
     ['/vendor/highlight.min.js', join(nm, '@highlightjs', 'cdn-assets', 'highlight.min.js')],
     ['/vendor/hljs-dark.css', join(nm, '@highlightjs', 'cdn-assets', 'styles', 'github-dark.min.css')],
