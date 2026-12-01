@@ -587,6 +587,16 @@ input::placeholder, textarea::placeholder {
   border-color: var(--ws-primary);
 }
 
+.ws-doc-pill.is-preview {
+  border-style: dashed;
+}
+
+.ws-doc-pill.is-preview .ws-doc-pill-name,
+.ws-tabs-popover-item.is-preview .ws-tabs-popover-name {
+  font-style: italic;
+  opacity: 0.9;
+}
+
 .ws-doc-pill.is-new::before {
   content: "";
   width: 6px;

@@ -88,6 +88,7 @@
     producedOnlyDocs: true,
     seenProducedPaths: new Set(),
     openTabs: [],
+    previewTabPath: '',
     dismissedPaths: new Map(),
     hasUserClosedAll: false,
     hasInitialFileParam: false,
@@ -627,7 +628,7 @@
     getConversationId: () => state.conversationId,
     onOpenFile: (file) => {
       switchMode('workbench');
-      openFilePreview(file);
+      openFilePreview(file, { preview: true });
     },
     showToast,
   });
@@ -845,12 +846,33 @@
         renderTree();
       } else {
         state.selectedTreeDir = getParentDirPath(item.path) || state.activeRoot;
-        await openFilePreview(item);
+        if (pathKey(state.activeFile?.path) !== pathKey(item.path)) {
+          await openFilePreview(item, { preview: true });
+        } else {
+          switchMode('workbench');
+        }
         if (global.innerWidth < 520) {
           setTreeCollapsed(true);
         }
       }
     });
+
+    if (!item.isDir) {
+      row.addEventListener('dblclick', async (e) => {
+        if (row.classList.contains('is-renaming')) return;
+        e.stopPropagation();
+        state.selectedTreeItem = item;
+        state.selectedTreeDir = getParentDirPath(item.path) || state.activeRoot;
+        if (pathKey(state.activeFile?.path) === pathKey(item.path) || isPreviewTabPath(item.path)) {
+          if (pinPreviewTab(item.path)) {
+            showToast(`已固定标签页 ${item.name}`, 1800);
+          }
+          switchMode('workbench');
+          return;
+        }
+        await openFilePreview(item, { preview: false });
+      });
+    }
 
     row.addEventListener('contextmenu', (e) => {
       if (row.classList.contains('is-renaming')) return;
@@ -1001,7 +1023,8 @@
       lbl.className = 'ws-doc-pill-name';
       lbl.textContent = doc.name;
       btn.append(ic, lbl);
-      btn.addEventListener('click', () => openFilePreview(doc));
+      btn.addEventListener('click', () => openFilePreview(doc, { preview: true }));
+      btn.addEventListener('dblclick', () => openFilePreview(doc, { preview: false }));
       wrap.appendChild(btn);
     }
   }
@@ -1038,9 +1061,12 @@
     $('toggleIgnoredBtn').classList.toggle('is-active', state.showIgnored);
     reloadExpandedDirs();
   });
-  $('refreshTreeBtn').addEventListener('click', () => {
+  $('refreshTreeBtn').addEventListener('click', async () => {
     global.WSPrismMotion?.triggerRefreshSpin?.($('refreshTreeBtn'));
-    reloadExpandedDirs();
+    if (global.sidecar?.mcp?.isBridge || !state.activeRoot) {
+      await pollActiveWorkspace({ force: true });
+    }
+    await reloadExpandedDirs();
   });
   $('newFileBtn')?.addEventListener('click', () => {
     if (!state.activeRoot) {
@@ -1155,7 +1181,7 @@
     const item = state.contextTarget;
     const act = btn.dataset.action;
     if (act === 'preview') {
-      await openFilePreview(item);
+      await openFilePreview(item, { preview: true });
     } else if (act === 'native') {
       openInNativeTab(item);
     } else if (act === 'reveal') {
@@ -1481,6 +1507,14 @@
     };
 
     state.openTabs = state.openTabs.map(updateDocObj);
+    if (state.previewTabPath) {
+      const affectedPrev = isDir
+        ? pathEqualsOrInside(state.previewTabPath, oldPath)
+        : pathKey(state.previewTabPath) === pathKey(oldPath);
+      if (affectedPrev) {
+        state.previewTabPath = isDir ? replacePathPrefix(state.previewTabPath, oldPath, newPath) : newPath;
+      }
+    }
 
     // 3. 同步当前正在预览的文档
     if (state.activeFile?.path) {
@@ -1510,6 +1544,9 @@
     }
 
     state.openTabs = state.openTabs.filter((t) => !isAffected(t.path));
+    if (state.previewTabPath && isAffected(state.previewTabPath)) {
+      state.previewTabPath = '';
+    }
     state.producedDocs = state.producedDocs.filter((t) => !isAffected(t.path));
 
     if (state.activeFile?.path && isAffected(state.activeFile.path)) {
@@ -2117,15 +2154,54 @@
     return Math.floor(doc?.mtimeMs || 0) <= dismissedMtime;
   }
 
-  function upsertOpenTab(file) {
+  function isPreviewTabPath(filePath) {
+    return Boolean(state.previewTabPath && filePath && pathKey(state.previewTabPath) === pathKey(filePath));
+  }
+
+  function pinPreviewTab(filePath = state.previewTabPath) {
+    if (!filePath || !isPreviewTabPath(filePath)) return false;
+    state.previewTabPath = '';
+    renderProducedStrip();
+    if (isOpenTabsPopoverOpen()) renderOpenTabsPopoverList();
+    return true;
+  }
+
+  function upsertOpenTab(file, { preview = false } = {}) {
     if (!file?.path) return;
     const key = pathKey(file.path);
     const idx = state.openTabs.findIndex((t) => pathKey(t.path) === key);
     if (idx >= 0) {
       state.openTabs[idx] = { ...state.openTabs[idx], ...file };
-    } else {
-      state.openTabs.push({ ...file });
+      if (!preview && isPreviewTabPath(file.path)) {
+        state.previewTabPath = '';
+      }
+      return;
     }
+
+    const visibleProduced = state.producedOnlyDocs
+      ? state.producedDocs.filter((d) => d.isDoc)
+      : state.producedDocs;
+    const alreadyVisibleInProduced = visibleProduced.some(
+      (d) => pathKey(d.path) === key && !isPathDismissed(d)
+    );
+    if (alreadyVisibleInProduced) {
+      if (!preview) {
+        state.openTabs.push({ ...file });
+      }
+      return;
+    }
+
+    if (preview) {
+      if (state.previewTabPath) {
+        const prevKey = pathKey(state.previewTabPath);
+        state.openTabs = state.openTabs.filter((t) => pathKey(t.path) !== prevKey);
+      }
+      state.openTabs.push({ ...file });
+      state.previewTabPath = file.path;
+      return;
+    }
+
+    state.openTabs.push({ ...file });
   }
 
   async function confirmDiscardIfDirty() {
@@ -2141,7 +2217,7 @@
   }
 
   // ---------- Document Preview Engine ----------
-  async function openFilePreview(file, { preserveState = false, skipDirtyCheck = false } = {}) {
+  async function openFilePreview(file, { preserveState = false, skipDirtyCheck = false, preview = false } = {}) {
     if (!file?.path) return;
 
     if (!skipDirtyCheck && state.activeController?.isDirty?.()) {
@@ -2153,7 +2229,7 @@
 
     state.dismissedPaths.delete(pathKey(file.path));
     state.hasUserClosedAll = false;
-    upsertOpenTab(file);
+    upsertOpenTab(file, { preview });
 
     const prevState =
       preserveState && state.activeFile && pathKey(state.activeFile.path) === pathKey(file.path) && state.activeController?.getState
@@ -2201,7 +2277,7 @@
           file.mtimeMs = stData.mtimeMs;
           file.size = stData.size;
           file.version = stData.version || '';
-          upsertOpenTab(file);
+          upsertOpenTab(file, { preview: isPreviewTabPath(file.path) });
         }
       } catch {
         if (openSeq !== state.previewOpenSeq) {
@@ -2253,6 +2329,8 @@
       silent = false,
     } = {}) => {
       try {
+        // 编辑并保存预览标签页时自动固定为常驻标签
+        pinPreviewTab(file.path);
         const activeMatches =
           state.activeFile && pathKey(state.activeFile.path) === pathKey(file.path);
         const currentMtime = activeMatches ? state.activeFile.mtimeMs : file.mtimeMs;
@@ -2524,7 +2602,12 @@
   $('previewRefreshBtn').addEventListener('click', async () => {
     global.WSPrismMotion?.triggerRefreshSpin?.($('previewRefreshBtn'));
     if (await reloadIfBackendOrVendorUpdated()) return;
-    if (state.activeFile) openFilePreview(state.activeFile, { preserveState: true });
+    if (state.activeFile) {
+      openFilePreview(state.activeFile, {
+        preserveState: true,
+        preview: isPreviewTabPath(state.activeFile.path),
+      });
+    }
   });
   $('previewLocateTreeBtn')?.addEventListener('click', () => {
     if (state.activeFile) revealFileInTree(state.activeFile);
@@ -3092,6 +3175,16 @@
       merged.push(doc);
     }
 
+    // 始终将唯一的预览 Tab 排在标签栏最后一位
+    if (state.previewTabPath) {
+      const previewKey = pathKey(state.previewTabPath);
+      const previewIdx = merged.findIndex((d) => pathKey(d.path) === previewKey);
+      if (previewIdx >= 0 && previewIdx !== merged.length - 1) {
+        const [previewDoc] = merged.splice(previewIdx, 1);
+        merged.push(previewDoc);
+      }
+    }
+
     return merged;
   }
 
@@ -3166,6 +3259,9 @@
 
     state.dismissedPaths.set(key, getDismissMtime(doc));
     state.openTabs = state.openTabs.filter((t) => pathKey(t.path) !== key);
+    if (isPreviewTabPath(doc.path)) {
+      state.previewTabPath = '';
+    }
 
     const remaining = getVisibleTabDocs();
     if (wasActive) {
@@ -3173,7 +3269,7 @@
         const nextIdx = Math.min(closedIdx >= 0 ? closedIdx : 0, remaining.length - 1);
         const nextDoc = remaining[nextIdx];
         state.seenProducedPaths.add(nextDoc.path);
-        openFilePreview(nextDoc, { skipDirtyCheck: true });
+        openFilePreview(nextDoc, { skipDirtyCheck: true, preview: isPreviewTabPath(nextDoc.path) });
         return;
       }
       closePreviewToEmpty();
@@ -3211,6 +3307,7 @@
       }
 
       state.openTabs = [];
+      state.previewTabPath = '';
 
       if (state.activeFile) {
         closePreviewToEmpty();
@@ -3257,11 +3354,14 @@
 
       state.dismissedPaths.delete(keepKey);
       state.openTabs = state.openTabs.filter((t) => pathKey(t.path) === keepKey);
+      if (state.previewTabPath && pathKey(state.previewTabPath) !== keepKey) {
+        state.previewTabPath = '';
+      }
 
       renderProducedStrip();
       if (activeWillClose || !state.activeFile) {
         state.seenProducedPaths.add(keepDoc.path);
-        await openFilePreview(keepDoc, { skipDirtyCheck: true });
+        await openFilePreview(keepDoc, { skipDirtyCheck: true, preview: isPreviewTabPath(keepDoc.path) });
       }
       if (closedKeys.size > 0) {
         showToast(`已关闭其他 ${closedKeys.size} 个标签页`, 1800);
@@ -3304,11 +3404,14 @@
       }
 
       state.openTabs = state.openTabs.filter((t) => !closedKeys.has(pathKey(t.path)));
+      if (state.previewTabPath && closedKeys.has(pathKey(state.previewTabPath))) {
+        state.previewTabPath = '';
+      }
 
       renderProducedStrip();
       if (activeWillClose) {
         state.seenProducedPaths.add(anchorDoc.path);
-        await openFilePreview(anchorDoc, { skipDirtyCheck: true });
+        await openFilePreview(anchorDoc, { skipDirtyCheck: true, preview: isPreviewTabPath(anchorDoc.path) });
       }
       if (closedKeys.size > 0) {
         showToast(`已关闭右侧 ${closedKeys.size} 个标签页`, 1800);
@@ -3353,8 +3456,9 @@
 
     for (const doc of filtered) {
       const isActive = Boolean(activeKey) && activeKey === pathKey(doc.path);
+      const isPreview = isPreviewTabPath(doc.path);
       const row = document.createElement('div');
-      row.className = `ws-tabs-popover-item ${isActive ? 'is-active' : ''}`;
+      row.className = `ws-tabs-popover-item ${isActive ? 'is-active' : ''} ${isPreview ? 'is-preview' : ''}`;
       row.setAttribute('role', 'option');
       row.setAttribute('aria-selected', isActive ? 'true' : 'false');
       row.tabIndex = 0;
@@ -3389,7 +3493,9 @@
         state.seenProducedPaths.add(doc.path);
         closeOpenTabsPopover();
         switchMode('workbench');
-        openFilePreview(doc);
+        if (pathKey(state.activeFile?.path) !== pathKey(doc.path)) {
+          openFilePreview(doc, { preview: isPreviewTabPath(doc.path) });
+        }
       };
       row.addEventListener('click', openDoc);
       row.addEventListener('keydown', (e) => {
@@ -3527,14 +3633,19 @@
     for (const doc of docs) {
       const docKey = pathKey(doc.path);
       const isActive = Boolean(activeKey) && activeKey === docKey;
+      const isPreview = isPreviewTabPath(doc.path);
       const isUnseen = !state.seenProducedPaths.has(doc.path) && !isActive;
 
       const tab = document.createElement('div');
       tab.setAttribute('role', 'tab');
       tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
       tab.tabIndex = 0;
-      tab.className = `ws-doc-pill ${isActive ? 'is-active' : ''} ${isUnseen ? 'is-new' : ''}`;
-      tab.title = `${doc.relPath || doc.path} (${doc.sourceTool || '打开的文档'})`;
+      tab.className = `ws-doc-pill ${isActive ? 'is-active' : ''} ${isUnseen ? 'is-new' : ''} ${
+        isPreview ? 'is-preview' : ''
+      }`;
+      tab.title = isPreview
+        ? `${doc.relPath || doc.path}（预览标签，双击可固定为新标签）`
+        : `${doc.relPath || doc.path} (${doc.sourceTool || '打开的文档'})`;
 
       const ic = document.createElement('span');
       ic.className = 'ws-pill-icon';
@@ -3558,9 +3669,18 @@
       const activate = () => {
         state.seenProducedPaths.add(doc.path);
         switchMode('workbench');
-        openFilePreview(doc);
+        if (pathKey(state.activeFile?.path) !== docKey) {
+          openFilePreview(doc, { preview: isPreviewTabPath(doc.path) });
+        }
       };
       tab.addEventListener('click', activate);
+      tab.addEventListener('dblclick', (e) => {
+        if (e.target.closest('.ws-tab-close')) return;
+        e.stopPropagation();
+        if (pinPreviewTab(doc.path)) {
+          showToast(`已固定标签页 ${doc.name}`, 1800);
+        }
+      });
       tab.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -3673,7 +3793,7 @@
           : activeProduced.find((d) => d.isDoc) || activeProduced[0];
         if (target) {
           state.seenProducedPaths.add(target.path);
-          await openFilePreview(target);
+          await openFilePreview(target, { preview: true });
           return;
         }
       }
@@ -3735,7 +3855,11 @@
           size: data.size,
           version: data.version || '',
         };
-        await openFilePreview(state.activeFile, { preserveState: true, skipDirtyCheck: true });
+        await openFilePreview(state.activeFile, {
+          preserveState: true,
+          skipDirtyCheck: true,
+          preview: isPreviewTabPath(state.activeFile.path),
+        });
         showToast(`已自动刷新：${state.activeFile.name}`);
       }
     } catch {} finally {
@@ -3806,6 +3930,12 @@
             const tk = pathKey(t.path);
             return !(tk === stripTrailingSlashes(pathKey(prevRoot)) || tk.startsWith(prevPrefix));
           });
+          if (state.previewTabPath) {
+            const pk = pathKey(state.previewTabPath);
+            if (pk === stripTrailingSlashes(pathKey(prevRoot)) || pk.startsWith(prevPrefix)) {
+              state.previewTabPath = '';
+            }
+          }
           if (state.activeFile) {
             const ak = pathKey(state.activeFile.path);
             if (ak === stripTrailingSlashes(pathKey(prevRoot)) || ak.startsWith(prevPrefix)) {
@@ -3826,12 +3956,29 @@
   }
 
   let activeWorkspacePollInFlight = false;
+  async function adoptRootsList(nextRoots) {
+    if (!Array.isArray(nextRoots) || nextRoots.length === 0) return false;
+    const nextPrimary = nextRoots[0]?.path || '';
+    if (!nextPrimary) return false;
+    if (pathKey(nextPrimary) !== pathKey(state.activeRoot) || !state.dirCache.has(state.activeRoot)) {
+      await applyWorkspaceUris(nextRoots.map((r) => r.uri || r.path).filter(Boolean));
+      return true;
+    }
+    return false;
+  }
+
   async function pollActiveWorkspace({ force = false } = {}) {
     if (activeWorkspacePollInFlight) return;
     if (!force && document.visibilityState === 'hidden') return;
     activeWorkspacePollInFlight = true;
     try {
-      const res = await fetchJson(`/api/workspace/active${force ? '?force=1' : ''}`);
+      let res = null;
+      try {
+        res = await getJson(`/api/workspace/active${force ? '?force=1' : ''}`);
+      } catch {
+        // 兼容尚未重启的旧后端进程（无 /api/workspace/active 时回退读取 /api/health.roots）
+        res = await getJson('/api/health');
+      }
       if (Number.isFinite(res?.generation)) {
         state.workspaceGen = Math.max(state.workspaceGen, res.generation);
       }
@@ -3844,13 +3991,10 @@
           trajectoryCtrl?.refresh?.({ force: true });
         }
       }
-      if (nextRoots.length > 0) {
-        const nextPrimary = nextRoots[0]?.path || '';
-        if (nextPrimary && pathKey(nextPrimary) !== pathKey(state.activeRoot)) {
-          await applyWorkspaceUris(nextRoots.map((r) => r.uri || r.path).filter(Boolean));
-        }
-      }
-    } catch {} finally {
+      await adoptRootsList(nextRoots);
+    } catch (err) {
+      if (force) console.warn('Active workspace poll failed:', err);
+    } finally {
       activeWorkspacePollInFlight = false;
     }
   }
@@ -3863,7 +4007,12 @@
     }
     await reloadExpandedDirs();
     await pollProducedDocs();
-    if (state.activeFile) await openFilePreview(state.activeFile, { preserveState: true });
+    if (state.activeFile) {
+      await openFilePreview(state.activeFile, {
+        preserveState: true,
+        preview: isPreviewTabPath(state.activeFile.path),
+      });
+    }
     if (state.mode === 'trajectory') await trajectoryCtrl.refresh({ force: true });
     showToast('已刷新工作台');
   });
@@ -4458,6 +4607,7 @@
   (async function bootstrap() {
     loadStagedComments();
     void hydrateAppearanceFromServer();
+    let initialHealthRoots = [];
     try {
       const health = await getJson('/api/health');
       state.capabilities = health.converters || {};
@@ -4468,6 +4618,9 @@
       }
       if (Number.isFinite(health?.generation)) {
         state.workspaceGen = Math.max(state.workspaceGen, health.generation);
+      }
+      if (Array.isArray(health?.roots) && health.roots.length > 0) {
+        initialHealthRoots = health.roots;
       }
       syncVendorHealthUi(health);
       if (getMissingFrontendVendors().length > 0 || health?.vendorReady === false) {
@@ -4513,18 +4666,33 @@
       global.sidecar.onWorkspaceChange((uris) => {
         applyWorkspaceUris(uris);
       });
-      const initialUris = await global.sidecar.getWorkspaceUris();
-      if (initialUris?.length) {
-        await applyWorkspaceUris(initialUris);
-      } else {
-        await pollProducedDocs();
-      }
-    } else {
-      await pollProducedDocs();
     }
 
     if (global.sidecar?.mcp?.isBridge) {
+      // MCP Bridge 模式优先立即拉取当前活跃项目（零等待），兼容旧后端回退 health.roots
       await pollActiveWorkspace({ force: true });
+      if (!state.activeRoot && initialHealthRoots.length > 0) {
+        await adoptRootsList(initialHealthRoots);
+      }
+      if (!state.activeRoot) {
+        await pollProducedDocs();
+        await renderTree();
+      }
+    } else if (global.sidecar?.getWorkspaceUris) {
+      const initialUris = await global.sidecar.getWorkspaceUris();
+      if (initialUris?.length) {
+        await applyWorkspaceUris(initialUris);
+      } else if (initialHealthRoots.length > 0) {
+        await adoptRootsList(initialHealthRoots);
+      } else {
+        await pollProducedDocs();
+        await renderTree();
+      }
+    } else if (initialHealthRoots.length > 0) {
+      await adoptRootsList(initialHealthRoots);
+    } else {
+      await pollProducedDocs();
+      await renderTree();
     }
 
     if (global.sidecar?.mcp?.onStateChange) {

@@ -356,6 +356,7 @@
     const state = {
       iframeUrl: typeof BOOTSTRAP?.iframeUrl === 'string' ? BOOTSTRAP.iframeUrl : '',
       studioOrigin: typeof BOOTSTRAP?.studioOrigin === 'string' ? BOOTSTRAP.studioOrigin : '',
+      appConnected: false,
       bridgeConnected: false,
       fallbackActive: false,
       fallbackTimer: null,
@@ -561,6 +562,12 @@
         pushBridgeStateToStudio();
         pushWorkspaceToStudio();
         pushPendingOpenToStudio();
+        if (!state.roots.length && state.appConnected) {
+          void app
+            .callServerTool({ name: 'sync_workspace_roots', arguments: {} })
+            .then((res) => applyToolPayload(res?.structuredContent))
+            .catch(() => {});
+        }
         return;
       }
 
@@ -935,6 +942,7 @@
       }
       try {
         await app.connect();
+        state.appConnected = true;
         applyHostContext(app.getHostContext());
         const caps = app.getHostCapabilities() || {};
         state.canUpdateModelContext = Boolean(caps.updateModelContext);
