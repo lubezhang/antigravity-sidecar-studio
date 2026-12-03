@@ -18,6 +18,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   truncateSync,
   unlinkSync,
   unwatchFile,
@@ -52,6 +53,7 @@ import {
 import {
   createDynamicPublicFileHandler,
   createDynamicVendorDirHandler,
+  getOfflineRuntimeAssets,
   getVendorManifest,
   registerAllStaticAssets,
   STATIC_MIME_TYPES,
@@ -2333,12 +2335,17 @@ async function runSelfTests() {
     });
     assert.equal(rMoveSelf.status, 400);
 
-    // 禁止移动到工作区外
-    const rMoveOutside = await postFileOp('/api/file/move', {
-      sourcePath: movedFileJson.newPath,
-      targetDir: tmpRoot,
-    });
-    assert.equal(rMoveOutside.status, 403);
+      const rMoveOutside = await postFileOp('/api/file/move', {
+        sourcePath: movedFileJson.newPath,
+        targetDir: tmpRoot,
+      });
+      assert.equal(rMoveOutside.status, 403);
+
+      const rMoveEmptyTarget = await postFileOp('/api/file/move', {
+        sourcePath: movedFileJson.newPath,
+        targetDir: '',
+      });
+      assert.equal(rMoveEmptyTarget.status, 400);
 
     // 删除文件
     const rDeleteFile = await postFileOp('/api/file/delete', {
@@ -2372,6 +2379,76 @@ async function runSelfTests() {
       path: createdDirJson.item.path,
     });
     assert.equal(rDeleteEmptyDir.status, 200);
+
+    // 符号链接安全防护测试：禁止重命名/移动符号链接，删除仅解链链接本身不伤及目标（包括 file:// URI）
+    const symTarget = join(wsDir, 'sym-target.md');
+    const symTargetDir = join(wsDir, 'sym-target-dir');
+    const symMovable = join(wsDir, 'sym-movable.md');
+    const outsideTarget = join(tmpRoot, 'outside-target.txt');
+    const symFileLink = join(wsDir, 'sym-file-link.md');
+    const symDirLink = join(wsDir, 'sym-dir-link');
+    const symOutsideLink = join(wsDir, 'sym-outside-link.txt');
+    writeFileSync(symTarget, 'target-content', 'utf8');
+    mkdirSync(symTargetDir, { recursive: true });
+    writeFileSync(symMovable, 'movable-content', 'utf8');
+    writeFileSync(outsideTarget, 'outside-keep', 'utf8');
+
+    let canSymlink = true;
+    try {
+      symlinkSync(symTarget, symFileLink);
+      symlinkSync(symTargetDir, symDirLink, 'dir');
+      symlinkSync(outsideTarget, symOutsideLink);
+    } catch (symErr) {
+      if (process.platform === 'win32' && symErr?.code === 'EPERM') {
+        canSymlink = false;
+        console.log('[sidecar-view --test] skipping symlink file-ops tests (Windows EPERM)');
+      } else {
+        throw symErr;
+      }
+    }
+
+    if (canSymlink) {
+      const rSymRename = await postFileOp('/api/file/rename', {
+        path: symFileLink,
+        newName: 'sym-renamed.md',
+      });
+      assert.equal(rSymRename.status, 403);
+      assert.equal(readFileSync(symTarget, 'utf8'), 'target-content');
+
+      const rSymMoveSrc = await postFileOp('/api/file/move', {
+        sourcePath: symFileLink,
+        targetDir: symTargetDir,
+      });
+      assert.equal(rSymMoveSrc.status, 403);
+      assert.equal(existsSync(symTarget), true);
+
+      const rSymMoveDst = await postFileOp('/api/file/move', {
+        sourcePath: symMovable,
+        targetDir: symDirLink,
+      });
+      assert.equal(rSymMoveDst.status, 403);
+      assert.equal(existsSync(symMovable), true);
+
+      const rSymDelUri = await postFileOp('/api/file/delete', {
+        path: pathToFileURL(symFileLink).href,
+      });
+      assert.equal(rSymDelUri.status, 200);
+      assert.equal(lstatSync(symFileLink, { throwIfNoEntry: false }), undefined);
+      assert.equal(readFileSync(symTarget, 'utf8'), 'target-content');
+
+      const rSymDelOutsideUri = await postFileOp('/api/file/delete', {
+        path: pathToFileURL(symOutsideLink).href,
+      });
+      assert.equal(rSymDelOutsideUri.status, 200);
+      assert.equal(lstatSync(symOutsideLink, { throwIfNoEntry: false }), undefined);
+      assert.equal(readFileSync(outsideTarget, 'utf8'), 'outside-keep');
+
+      rmSync(symDirLink, { force: true });
+      rmSync(symTarget, { force: true });
+      rmSync(symMovable, { force: true });
+      rmSync(symTargetDir, { recursive: true, force: true });
+      rmSync(outsideTarget, { force: true });
+    }
 
     // 在系统文件管理器（Finder）中显示文件及安全边界校验
     const rRevealNoAuth = await postFileOp('/api/file/reveal', { path: sampleMd }, false);
@@ -3310,6 +3387,16 @@ function buildTestZipBuffer(entries) {
 
 function makeFakePluginEntries({ version, serverBody, readmeBody, lockBody, deflate = true }) {
   const prefix = 'sidecar-view/';
+  const offlineAssets = getOfflineRuntimeAssets(__dirname);
+  const vendorEntries = [];
+  for (const absFile of offlineAssets.files) {
+    const rel = relative(__dirname, absFile).replace(/\\/g, '/');
+    vendorEntries.push({ name: `${prefix}sidecars/view/${rel}`, data: `// mock ${rel}\n`, deflate });
+  }
+  for (const absDir of offlineAssets.dirs) {
+    const rel = relative(__dirname, absDir).replace(/\\/g, '/');
+    vendorEntries.push({ name: `${prefix}sidecars/view/${rel}/mock.dat`, data: 'mock-dir-asset\n', deflate });
+  }
   return [
     { name: prefix, data: '' },
     {
@@ -3345,11 +3432,7 @@ function makeFakePluginEntries({ version, serverBody, readmeBody, lockBody, defl
     { name: `${prefix}sidecars/view/public/index.html`, data: '<html></html>', deflate },
     { name: `${prefix}sidecars/view/public/app.js`, data: `console.log('${version}');\n`, deflate },
     { name: `${prefix}sidecars/view/scripts/update.mjs`, data: '// cli\n', deflate },
-    {
-      name: `${prefix}sidecars/view/node_modules/xlsx/dist/xlsx.full.min.js`,
-      data: '// xlsx mock\n',
-      deflate,
-    },
+    ...vendorEntries,
     {
       name: `${prefix}sidecars/view/server.mjs`,
       data: serverBody || `export const version = '${version}';\n`,
@@ -3644,6 +3727,54 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
       assert.equal(postRestartUpdater.getStatus().justUpdated, true);
       postRestartUpdater.acknowledgeUpdated();
       assert.equal(postRestartUpdater.getStatus().justUpdated, false);
+
+      // Even if package-lock.json matches, deleting any required vendor asset must force node_modules restoration
+      const repairPlugin = join(tmpUpdRoot, 'plugin-repair');
+      seedPluginDir(repairPlugin, { version: '1.3.0', lockBody: sharedLock });
+      const repairMermaid = join(repairPlugin, 'sidecars', 'view', 'node_modules', 'mermaid', 'dist', 'mermaid.min.js');
+      rmSync(repairMermaid, { force: true });
+      const repairUpdater = new PluginUpdater({
+        pluginRoot: repairPlugin,
+        studioDir: join(repairPlugin, 'sidecars', 'view'),
+        dataDir: join(tmpUpdRoot, 'repair-data'),
+        apiBaseUrl: mockBase,
+        webBaseUrl: mockBase,
+        allowedDownloadHosts: ['127.0.0.1', 'localhost'],
+      });
+      await repairUpdater.checkForUpdates({ force: true });
+      await repairUpdater.startUpdate({ targetVersion: '9.9.9' });
+      const repairJob = await repairUpdater.waitForJob();
+      assert.equal(repairJob.state, 'completed');
+      assert.equal(existsSync(repairMermaid), true, 'missing vendor asset should be restored despite matching lockfile');
+      assert.equal(existsSync(join(tmpUpdRoot, 'repair-data', 'updater-work', repairJob.id)), false, 'workDir should be cleaned up');
+
+      // Negative test: zip missing a required vendor asset must be rejected by #validateStagedPlugin
+      const incompleteEntries = makeFakePluginEntries({
+        version: '9.9.9',
+        lockBody: sharedLock,
+      }).filter((e) => !e.name.endsWith('/mermaid/dist/mermaid.min.js'));
+      currentZipBuf = buildTestZipBuffer(incompleteEntries);
+      currentSha256 = createHash('sha256').update(currentZipBuf).digest('hex');
+      currentDigestSha256 = currentSha256;
+      currentBodySha256 = currentSha256;
+      currentSumsSha256 = currentSha256;
+
+      const incompletePlugin = join(tmpUpdRoot, 'plugin-incomplete');
+      seedPluginDir(incompletePlugin, { version: '1.3.0', lockBody: sharedLock });
+      const incompleteUpdater = new PluginUpdater({
+        pluginRoot: incompletePlugin,
+        studioDir: join(incompletePlugin, 'sidecars', 'view'),
+        dataDir: join(tmpUpdRoot, 'incomplete-data'),
+        apiBaseUrl: mockBase,
+        webBaseUrl: mockBase,
+        allowedDownloadHosts: ['127.0.0.1', 'localhost'],
+      });
+      await incompleteUpdater.checkForUpdates({ force: true });
+      await incompleteUpdater.startUpdate({ targetVersion: '9.9.9' });
+      const incompleteJob = await incompleteUpdater.waitForJob();
+      assert.equal(incompleteJob.state, 'failed');
+      assert.match(incompleteJob.error, /离线依赖不完整/);
+      assert.equal(JSON.parse(readFileSync(join(incompletePlugin, 'plugin.json'), 'utf8')).version, '1.3.0');
     } finally {
       await updStudio.close();
     }

@@ -110,6 +110,9 @@
     selectedTreeItem: null,
     inlineRename: null,
     fileOpModalState: null,
+    confirmModalResolver: null,
+    confirmModalPrevFocus: null,
+    confirmModalFocusTimer: null,
     draggedItem: null,
     tabContextTarget: null,
     openTabsFilterQuery: '',
@@ -674,6 +677,24 @@
     const next = !$('workbenchPane').classList.contains('is-tree-collapsed');
     setTreeCollapsed(next);
   });
+  global.addEventListener(
+    'keydown',
+    (e) => {
+      if (!state.confirmModalResolver) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeConfirmModal(false);
+        return;
+      }
+      const inModal = Boolean($('confirmModal')?.contains(e.target));
+      if (!inModal || e.ctrlKey || e.metaKey || e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true
+  );
   global.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.inlineRename) {
       e.preventDefault();
@@ -684,6 +705,7 @@
       e.key === 'F2' &&
       !state.inlineRename &&
       !state.fileOpModalState &&
+      !state.confirmModalResolver &&
       !state.updateModalOpen &&
       state.selectedTreeItem &&
       !isEditableElement(document.activeElement)
@@ -1618,6 +1640,85 @@
     motionClose($('fileOpModal'));
   }
 
+  function closeConfirmModal(result = false) {
+    if (state.confirmModalFocusTimer) {
+      clearTimeout(state.confirmModalFocusTimer);
+      state.confirmModalFocusTimer = null;
+    }
+    const resolver = state.confirmModalResolver;
+    const prevFocus = state.confirmModalPrevFocus;
+    state.confirmModalResolver = null;
+    state.confirmModalPrevFocus = null;
+    motionClose($('confirmModal'));
+    if (typeof resolver === 'function') {
+      resolver(Boolean(result));
+    }
+    if (prevFocus && typeof prevFocus.focus === 'function') {
+      try {
+        prevFocus.focus({ preventScroll: true });
+      } catch {}
+    }
+  }
+
+  function showConfirmModal({
+    title = '请确认',
+    message = '',
+    detail = '',
+    confirmText = '确定',
+    cancelText = '取消',
+    danger = false,
+    icon = 'ui-warn',
+  } = {}) {
+    if (state.confirmModalResolver) {
+      closeConfirmModal(false);
+    }
+    if (state.confirmModalFocusTimer) {
+      clearTimeout(state.confirmModalFocusTimer);
+      state.confirmModalFocusTimer = null;
+    }
+
+    const iconEl = $('confirmModalIcon');
+    if (iconEl && WSIcons?.render) {
+      iconEl.innerHTML = WSIcons.render(icon, { size: 15 });
+    }
+    $('confirmModalTitleText').textContent = title;
+    $('confirmModalMessage').textContent = message;
+
+    const detailEl = $('confirmModalDetail');
+    if (detail) {
+      detailEl.textContent = detail;
+      detailEl.classList.remove('is-hidden');
+    } else {
+      detailEl.textContent = '';
+      detailEl.classList.add('is-hidden');
+    }
+
+    const cancelBtn = $('confirmModalCancelBtn');
+    const okBtn = $('confirmModalOkBtn');
+    cancelBtn.textContent = cancelText;
+    okBtn.textContent = confirmText;
+    okBtn.className = danger ? 'ws-btn-danger' : 'ws-btn-primary';
+
+    state.confirmModalPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    return new Promise((resolve) => {
+      state.confirmModalResolver = resolve;
+      motionOpen($('confirmModal'));
+      state.confirmModalFocusTimer = setTimeout(() => {
+        state.confirmModalFocusTimer = null;
+        if (!state.confirmModalResolver) return;
+        (danger ? cancelBtn : okBtn).focus({ preventScroll: true });
+      }, 30);
+    });
+  }
+
+  $('confirmModalClose')?.addEventListener('click', () => closeConfirmModal(false));
+  $('confirmModalCancelBtn')?.addEventListener('click', () => closeConfirmModal(false));
+  $('confirmModalOkBtn')?.addEventListener('click', () => closeConfirmModal(true));
+  $('confirmModal')?.addEventListener('click', (e) => {
+    if (e.target === $('confirmModal')) closeConfirmModal(false);
+  });
+
   function openFileOpModal(config) {
     state.fileOpModalState = config;
     setFileOpModalError('');
@@ -2213,7 +2314,14 @@
       } catch {}
     }
     if (!ctrl.isDirty?.()) return true;
-    return global.confirm('当前文件有未保存的修改，确定放弃修改并继续吗？');
+    return await showConfirmModal({
+      title: '放弃未保存的修改',
+      message: '当前文件有未保存的修改，继续操作将丢失这些更改。',
+      detail: '如需保留修改，请先点击「取消」并保存当前文档。',
+      confirmText: '放弃修改',
+      cancelText: '取消',
+      danger: true,
+    });
   }
 
   // ---------- Document Preview Engine ----------
@@ -2368,9 +2476,14 @@
         if (res.status === 409 && !force) {
           const conflictMtime = resData?.currentMtimeMs ?? null;
           const conflictVersion = resData?.currentVersion || '';
-          const ok = global.confirm(
-            '该文件在编辑期间已被外部或 AI 更新，是否仍用当前修改覆盖保存？'
-          );
+          const ok = await showConfirmModal({
+            title: '文件保存冲突',
+            message: '该文件在编辑期间已被外部程序或 AI 更新。',
+            detail: '继续覆盖保存将用当前内容替换磁盘上的最新版本。',
+            confirmText: '覆盖保存',
+            cancelText: '取消',
+            danger: true,
+          });
           if (ok) {
             return saveFile({
               content,
@@ -2465,6 +2578,7 @@
       onSaveFile: saveFile,
       onSaveAsFile: saveAsFile,
       onSendToAgent: sendToAgent,
+      onConfirm: showConfirmModal,
       onStatusBadge: (label) => {
         if (openSeq !== state.previewOpenSeq) return;
         if (label) {
@@ -4747,6 +4861,7 @@
       stopDevReloadClient();
       stopUpdatePolling();
       resetUpdateDirtyConfirm();
+      closeConfirmModal(false);
       try {
         state.activeController?.destroy?.();
       } catch {}

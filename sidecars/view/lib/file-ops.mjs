@@ -14,9 +14,15 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createGitignoreMatcher } from './gitignore.mjs';
-import { isUnderRoot, localPathToUri, makeHttpError, normalizeCase } from './security.mjs';
+import {
+  isUnderRoot,
+  localPathToUri,
+  makeHttpError,
+  normalizeCase,
+  uriToLocalPath,
+} from './security.mjs';
 import { classifyFile, isIgnoredName } from './workspace.mjs';
 
 const IS_WIN = process.platform === 'win32';
@@ -75,6 +81,57 @@ function assertNotWorkspaceRoot(security, absPath, actionLabel) {
       throw makeHttpError(403, `禁止${actionLabel}工作区根目录本身`);
     }
   }
+}
+
+/**
+ * 校验并解析路径的最后一段（不跟随符号链接本身）：
+ * 先确保父目录位于已注册工作区内，再对 join(parentReal, basename) 执行 lstatSync。
+ */
+function resolveEntryWithoutFollow(
+  security,
+  rawPath,
+  { appDataDir = '', convId = '', actionLabel = '操作' } = {}
+) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    throw makeHttpError(400, 'Missing path parameter');
+  }
+  if (rawPath.includes('\0') || rawPath.length > 4096) {
+    throw makeHttpError(403, 'Invalid path characters or length');
+  }
+  const local = uriToLocalPath(rawPath);
+  if (!local || !isAbsolute(local)) {
+    throw makeHttpError(403, 'Path must be an absolute local path or file URI');
+  }
+  const parentLocal = dirname(local);
+  if (parentLocal === local) {
+    throw makeHttpError(403, `禁止${actionLabel}文件系统根目录`);
+  }
+
+  // 若传入路径即为工作区根目录本身（非符号链接），优先给出明确 403 提示
+  const directLst = lstatSync(local, { throwIfNoEntry: false });
+  if (directLst && !directLst.isSymbolicLink()) {
+    try {
+      assertNotWorkspaceRoot(security, realpathSync(local), actionLabel);
+    } catch (err) {
+      if (err?.status === 403) throw err;
+    }
+  }
+
+  const parentReal = security.assertAllowedPath(parentLocal, {
+    appDataDir,
+    convId,
+    mustExist: true,
+    expectDir: true,
+    allowBrain: false,
+  });
+  const entryPath = join(parentReal, basename(local));
+  assertNotWorkspaceRoot(security, entryPath, actionLabel);
+
+  const lstat = lstatSync(entryPath, { throwIfNoEntry: false });
+  if (!lstat) {
+    throw makeHttpError(404, 'File or directory not found');
+  }
+  return { entryPath, parentReal, lstat };
 }
 
 function buildTreeItem(rootPath, absPath) {
@@ -210,18 +267,22 @@ export function renameWorkspaceEntry(
   security,
   { path: rawPath, newName, appDataDir = '', convId = '' }
 ) {
-  const sourcePath = security.assertAllowedPath(rawPath || '', {
+  const { entryPath, lstat } = resolveEntryWithoutFollow(security, rawPath, {
+    appDataDir,
+    convId,
+    actionLabel: '重命名',
+  });
+  if (lstat.isSymbolicLink()) {
+    throw makeHttpError(403, '不支持直接重命名符号链接');
+  }
+
+  const sourcePath = security.assertAllowedPath(entryPath, {
     appDataDir,
     convId,
     mustExist: true,
     allowBrain: false,
   });
   assertNotWorkspaceRoot(security, sourcePath, '重命名');
-
-  const lst = lstatSync(sourcePath);
-  if (lst.isSymbolicLink()) {
-    throw makeHttpError(403, '不支持直接重命名符号链接');
-  }
 
   const rootPath = findOwningRoot(security, sourcePath);
   if (!rootPath) {
@@ -289,35 +350,26 @@ export function deleteWorkspaceEntry(
   security,
   { path: rawPath, recursive = false, appDataDir = '', convId = '' }
 ) {
-  if (typeof rawPath !== 'string' || !rawPath.trim()) {
-    throw makeHttpError(400, 'Missing path parameter');
-  }
-  const resolvedInput = resolve(rawPath.trim());
-  const lstRaw = lstatSync(resolvedInput, { throwIfNoEntry: false });
+  const { entryPath, lstat: lstRaw } = resolveEntryWithoutFollow(security, rawPath, {
+    appDataDir,
+    convId,
+    actionLabel: '删除',
+  });
 
   // 特殊处理符号链接：只允许删位于工作区内的链接本身，绝不跟随链接目标
-  if (lstRaw?.isSymbolicLink()) {
-    const parentReal = security.assertAllowedPath(dirname(resolvedInput), {
-      appDataDir,
-      convId,
-      mustExist: true,
-      expectDir: true,
-      allowBrain: false,
-    });
-    const linkPath = join(parentReal, basename(resolvedInput));
-    assertNotWorkspaceRoot(security, linkPath, '删除');
+  if (lstRaw.isSymbolicLink()) {
     try {
-      unlinkSync(linkPath);
+      unlinkSync(entryPath);
     } catch (err) {
       mapFsLockError(err, '无法删除符号链接');
     }
     return {
-      deletedPath: linkPath,
+      deletedPath: entryPath,
       isDir: false,
     };
   }
 
-  const targetPath = security.assertAllowedPath(rawPath, {
+  const targetPath = security.assertAllowedPath(entryPath, {
     appDataDir,
     convId,
     mustExist: true,
@@ -359,7 +411,16 @@ export function moveWorkspaceEntry(
   security,
   { sourcePath: rawSource, targetDir: rawTargetDir, appDataDir = '', convId = '' }
 ) {
-  const sourcePath = security.assertAllowedPath(rawSource || '', {
+  const { entryPath: sourceEntry, lstat: sourceLst } = resolveEntryWithoutFollow(security, rawSource, {
+    appDataDir,
+    convId,
+    actionLabel: '移动',
+  });
+  if (sourceLst.isSymbolicLink()) {
+    throw makeHttpError(403, '不支持直接移动符号链接');
+  }
+
+  const sourcePath = security.assertAllowedPath(sourceEntry, {
     appDataDir,
     convId,
     mustExist: true,
@@ -367,22 +428,54 @@ export function moveWorkspaceEntry(
   });
   assertNotWorkspaceRoot(security, sourcePath, '移动');
 
-  const sourceLst = lstatSync(sourcePath);
-  if (sourceLst.isSymbolicLink()) {
-    throw makeHttpError(403, '不支持直接移动符号链接');
+  if (typeof rawTargetDir !== 'string' || !rawTargetDir.trim()) {
+    throw makeHttpError(400, 'Missing path parameter');
+  }
+  if (rawTargetDir.includes('\0') || rawTargetDir.length > 4096) {
+    throw makeHttpError(403, 'Invalid path characters or length');
+  }
+  const targetLocal = uriToLocalPath(rawTargetDir);
+  if (!targetLocal || !isAbsolute(targetLocal)) {
+    throw makeHttpError(403, 'Path must be an absolute local path or file URI');
+  }
+  const targetDirectLst = lstatSync(targetLocal, { throwIfNoEntry: false });
+  const isRegisteredRoot = (() => {
+    if (!targetDirectLst || targetDirectLst.isSymbolicLink()) return false;
+    try {
+      const real = normalizeCase(realpathSync(targetLocal));
+      return security.getRootPaths().some((r) => normalizeCase(r) === real);
+    } catch {
+      return false;
+    }
+  })();
+
+  let targetCheckPath = targetLocal;
+  if (!isRegisteredRoot) {
+    const targetParentLocal = dirname(targetLocal);
+    if (targetParentLocal === targetLocal) {
+      throw makeHttpError(403, 'Access denied: path outside allowed workspace');
+    }
+    const targetParentReal = security.assertAllowedPath(targetParentLocal, {
+      appDataDir,
+      convId,
+      mustExist: true,
+      expectDir: true,
+      allowBrain: false,
+    });
+    targetCheckPath = join(targetParentReal, basename(targetLocal));
+    const targetLst = lstatSync(targetCheckPath, { throwIfNoEntry: false });
+    if (targetLst?.isSymbolicLink()) {
+      throw makeHttpError(403, '目标目录不能是符号链接');
+    }
   }
 
-  const targetDir = security.assertAllowedPath(rawTargetDir || '', {
+  const targetDir = security.assertAllowedPath(targetCheckPath, {
     appDataDir,
     convId,
     mustExist: true,
     expectDir: true,
     allowBrain: false,
   });
-  const targetDirLst = lstatSync(targetDir);
-  if (targetDirLst.isSymbolicLink()) {
-    throw makeHttpError(403, '目标目录不能是符号链接');
-  }
 
   const rootPath = findOwningRoot(security, targetDir);
   if (!rootPath) {

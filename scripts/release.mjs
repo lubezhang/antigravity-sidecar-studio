@@ -16,6 +16,16 @@ import { tmpdir, userInfo } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import {
+  getOfflineRuntimeAssets,
+  inspectAllOfflineAssets,
+} from '../sidecars/view/lib/static-registry.mjs';
+import {
+  MAX_UPDATE_ZIP_BYTES,
+  MAX_ZIP_ENTRIES,
+  MAX_ZIP_TOTAL_BYTES,
+} from '../sidecars/view/lib/updater.mjs';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const REPO_ROOT = resolve(__dirname, '..');
@@ -451,16 +461,64 @@ async function main() {
     for (const dirName of ['assets', 'hooks', 'mcp', 'rules', 'skills']) {
       cpSync(join(REPO_ROOT, dirName), join(stagePlugin, dirName), { recursive: true });
     }
-    cpSync(STUDIO_DIR, join(stagePlugin, 'sidecars', 'view'), {
+    const stageStudioDir = join(stagePlugin, 'sidecars', 'view');
+    const sourceNodeModules = join(STUDIO_DIR, 'node_modules');
+    cpSync(STUDIO_DIR, stageStudioDir, {
       recursive: true,
-      filter: (src) => !/(?:^|[\\/])(\.DS_Store|Thumbs\.db|Desktop\.ini|cache|\.cache|tmp)$/i.test(src),
+      filter: (src) => {
+        if (src === sourceNodeModules || src.startsWith(sourceNodeModules + '\\') || src.startsWith(sourceNodeModules + '/')) {
+          return false;
+        }
+        return !/(?:^|[\\/])(\.DS_Store|Thumbs\.db|Desktop\.ini|cache|\.cache|tmp)$/i.test(src);
+      },
     });
 
+    // 仅精准拷贝运行时所需的离线 vendor 资产，避免全量打包冗余 dev/传递依赖导致体积与条目数超限
+    const missingSourceAssets = inspectAllOfflineAssets(STUDIO_DIR);
+    if (missingSourceAssets.length > 0) {
+      fail(`本地 node_modules 缺少关键离线运行时资产（请先运行 npm --prefix sidecars/view ci）:\n  - ${missingSourceAssets.join('\n  - ')}`);
+    }
+    const { files: offlineFiles, dirs: offlineDirs } = getOfflineRuntimeAssets(STUDIO_DIR);
+    for (const srcFile of offlineFiles) {
+      const rel = relative(STUDIO_DIR, srcFile);
+      const dstFile = join(stageStudioDir, rel);
+      mkdirSync(dirname(dstFile), { recursive: true });
+      cpSync(srcFile, dstFile);
+    }
+    for (const srcDir of offlineDirs) {
+      const rel = relative(STUDIO_DIR, srcDir);
+      const dstDir = join(stageStudioDir, rel);
+      mkdirSync(dirname(dstDir), { recursive: true });
+      cpSync(srcDir, dstDir, {
+        recursive: true,
+        filter: (src) => !/(?:^|[\\/])(\.DS_Store|Thumbs\.db|Desktop\.ini)$/i.test(src),
+      });
+    }
+
+    const missingStageAssets = inspectAllOfflineAssets(stageStudioDir);
+    if (missingStageAssets.length > 0) {
+      fail(`暂存离线包缺少关键运行时资产:\n  - ${missingStageAssets.join('\n  - ')}`);
+    }
+    const stagedNativeBins = checkNativeBinaries(join(stageStudioDir, 'node_modules'));
+    if (stagedNativeBins.length > 0) {
+      fail(`暂存离线包发现非纯 JS 二进制文件:\n${stagedNativeBins.join('\n')}`);
+    }
+
+    const uncompressedBytes = collectFiles(stagePlugin).reduce((sum, fp) => sum + statSync(fp).size, 0);
     const zipStats = createCrossPlatformZip(stageParent, 'sidecar-view', zipPath);
     const zipBytes = statSync(zipPath).size;
+    if (zipBytes > MAX_UPDATE_ZIP_BYTES) {
+      fail(`离线 zip 体积超出更新器上限 (${zipBytes} > ${MAX_UPDATE_ZIP_BYTES})`);
+    }
+    if (zipStats.total > MAX_ZIP_ENTRIES) {
+      fail(`离线 zip 条目数超出更新器上限 (${zipStats.total} > ${MAX_ZIP_ENTRIES})`);
+    }
+    if (uncompressedBytes > MAX_ZIP_TOTAL_BYTES) {
+      fail(`离线 zip 解压后体积超出更新器上限 (${uncompressedBytes} > ${MAX_ZIP_TOTAL_BYTES})`);
+    }
     const sha256 = createHash('sha256').update(readFileSync(zipPath)).digest('hex').toUpperCase();
     console.log(
-      `  ✓ 打包完成: ${(zipBytes / (1024 * 1024)).toFixed(2)} MiB (${zipBytes} bytes), ${zipStats.total} 条目, 反斜杠=${zipStats.backslashes}, HasManifest=${zipStats.hasManifest}`
+      `  ✓ 打包完成: 压缩 ${(zipBytes / (1024 * 1024)).toFixed(2)} MiB (${zipBytes} bytes), 解压 ${(uncompressedBytes / (1024 * 1024)).toFixed(2)} MiB, ${zipStats.total} 条目, 反斜杠=${zipStats.backslashes}, HasManifest=${zipStats.hasManifest}`
     );
     console.log(`  ✓ SHA-256: ${sha256}`);
 

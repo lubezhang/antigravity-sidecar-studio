@@ -337,6 +337,24 @@
       </div>
     </div>
 
+    <!-- Generic Inline Confirm Modal (Sandbox-safe replacement for window.confirm) -->
+    <div id="confirmModal" class="ws-modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitleText">
+      <div class="ws-modal ws-confirm-modal">
+        <div class="ws-modal-header">
+          <h4 id="confirmModalTitle"><span id="confirmModalIcon" data-ws-icon="ui-warn" data-size="15"></span><span id="confirmModalTitleText">请确认</span></h4>
+          <button id="confirmModalClose" class="ws-icon-btn ws-btn-sm" type="button" aria-label="关闭">&times;</button>
+        </div>
+        <div class="ws-modal-body">
+          <div id="confirmModalMessage" class="ws-confirm-message"></div>
+          <div id="confirmModalDetail" class="ws-fileop-warn is-hidden"></div>
+        </div>
+        <div class="ws-modal-footer">
+          <button id="confirmModalCancelBtn" class="ws-btn-secondary" type="button">取消</button>
+          <button id="confirmModalOkBtn" class="ws-btn-primary" type="button">确定</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Inline Quote Composer Modal -->
     <div id="quoteModal" class="ws-modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="quoteModalTitle">
       <div class="ws-modal">

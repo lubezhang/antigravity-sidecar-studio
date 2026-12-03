@@ -2765,6 +2765,17 @@ button.ws-md-empty:focus-visible {
   max-width: 440px;
 }
 
+.ws-confirm-modal {
+  max-width: 420px;
+}
+
+.ws-confirm-message {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ws-fg);
+  white-space: pre-line;
+}
+
 .ws-fileop-field {
   display: flex;
   flex-direction: column;
@@ -2823,6 +2834,7 @@ button.ws-md-empty:focus-visible {
   color: var(--ws-fg);
   font-size: 12px;
   line-height: 1.5;
+  white-space: pre-line;
 }
 
 .ws-fileop-error {

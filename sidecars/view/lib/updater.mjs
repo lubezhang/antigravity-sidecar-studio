@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  closeSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -14,7 +15,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
-  closeSync,
+  writeSync,
 } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -23,6 +24,8 @@ import { basename, dirname, isAbsolute, join, posix, resolve, sep } from 'node:p
 import { Readable } from 'node:stream';
 import tls from 'node:tls';
 import * as zlib from 'node:zlib';
+
+import { inspectAllOfflineAssets } from './static-registry.mjs';
 
 export const DEFAULT_REPO_SLUG = 'burnerous/sidecar-view';
 export const DEFAULT_ALLOWED_DOWNLOAD_HOSTS = [
@@ -192,6 +195,17 @@ function makeUpdaterError(status, message) {
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+function writeAllSync(fd, buf) {
+  let offset = 0;
+  while (offset < buf.length) {
+    const written = writeSync(fd, buf, offset, buf.length - offset);
+    if (written <= 0) {
+      throw new Error('写入更新包文件失败（磁盘写入字节数为 0）');
+    }
+    offset += written;
+  }
 }
 
 function isNoProxyHost(hostname, noProxyRaw) {
@@ -1248,45 +1262,63 @@ export class PluginUpdater {
     }
 
     mkdirSync(dirname(zipPath), { recursive: true });
-    const chunks = [];
     let received = 0;
+    const fd = openSync(zipPath, 'w');
+    let fdClosed = false;
+    const closeFd = () => {
+      if (!fdClosed) {
+        fdClosed = true;
+        closeSync(fd);
+      }
+    };
 
-    if (res.body && typeof res.body.getReader === 'function') {
-      const reader = res.body.getReader();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const buf = Buffer.from(value);
-        received += buf.length;
+    try {
+      if (res.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const buf = Buffer.from(value);
+          received += buf.length;
+          if (received > MAX_UPDATE_ZIP_BYTES) {
+            try {
+              await reader.cancel();
+            } catch {}
+            throw new Error('下载流大小超出安全限制');
+          }
+          if (buf.length > 0) {
+            writeAllSync(fd, buf);
+          }
+          job.bytesDownloaded = received;
+          job.totalBytes = contentLen;
+          if (contentLen > 0) {
+            const pct = Math.min(50, 10 + Math.round((received / contentLen) * 40));
+            job.progress = pct;
+            job.message = `正在下载更新包 (${Math.round((received / contentLen) * 100)}%)...`;
+          } else {
+            job.progress = 30;
+            job.message = `正在下载更新包 (${(received / (1024 * 1024)).toFixed(1)} MiB)...`;
+          }
+        }
+      } else {
+        const ab = await res.arrayBuffer();
+        const buf = Buffer.from(ab);
+        received = buf.length;
         if (received > MAX_UPDATE_ZIP_BYTES) {
-          try {
-            await reader.cancel();
-          } catch {}
-          throw new Error('下载流大小超出安全限制');
+          throw new Error('更新包大小超出安全限制');
         }
-        chunks.push(buf);
-        job.bytesDownloaded = received;
-        job.totalBytes = contentLen;
-        if (contentLen > 0) {
-          const pct = Math.min(50, 10 + Math.round((received / contentLen) * 40));
-          job.progress = pct;
-          job.message = `正在下载更新包 (${Math.round((received / contentLen) * 100)}%)...`;
-        } else {
-          job.progress = 30;
-          job.message = `正在下载更新包 (${(received / (1024 * 1024)).toFixed(1)} MiB)...`;
+        if (buf.length > 0) {
+          writeAllSync(fd, buf);
         }
       }
-    } else {
-      const ab = await res.arrayBuffer();
-      const buf = Buffer.from(ab);
-      received = buf.length;
-      if (received > MAX_UPDATE_ZIP_BYTES) {
-        throw new Error('更新包大小超出安全限制');
-      }
-      chunks.push(buf);
+      closeFd();
+    } catch (err) {
+      closeFd();
+      try {
+        rmSync(zipPath, { force: true });
+      } catch {}
+      throw err;
     }
-
-    writeFileSync(zipPath, Buffer.concat(chunks));
   }
 
   #validateStagedPlugin(stageDir, expectedVersion) {
@@ -1296,13 +1328,19 @@ export class PluginUpdater {
       join('sidecars', 'view', 'sidecar.json'),
       join('sidecars', 'view', 'public', 'index.html'),
       join('sidecars', 'view', 'public', 'app.js'),
-      join('sidecars', 'view', 'node_modules', 'xlsx', 'dist', 'xlsx.full.min.js'),
     ];
     for (const rel of required) {
       const p = join(stageDir, rel);
       if (!existsSync(p)) {
         throw new Error(`更新包结构不完整，缺少关键文件: ${rel}`);
       }
+    }
+    const missingAssets = inspectAllOfflineAssets(join(stageDir, 'sidecars', 'view'));
+    if (missingAssets.length > 0) {
+      const preview = missingAssets.slice(0, 5).join(', ');
+      throw new Error(
+        `更新包离线依赖不完整，缺少 ${missingAssets.length} 项 (${preview}${missingAssets.length > 5 ? ' ...' : ''})`
+      );
     }
     const manifest = JSON.parse(readFileSync(join(stageDir, 'plugin.json'), 'utf8'));
     if (manifest.name !== 'sidecar-view') {
@@ -1374,7 +1412,7 @@ export class PluginUpdater {
       const skipNodeModules =
         Boolean(stageLockHash) &&
         stageLockHash === currentLockHash &&
-        existsSync(join(this.#studioDir, 'node_modules', 'xlsx', 'dist', 'xlsx.full.min.js'));
+        inspectAllOfflineAssets(this.#studioDir).length === 0;
 
       const dirsToSwap = skipNodeModules
         ? managedDirs
@@ -1575,7 +1613,7 @@ export class PluginUpdater {
       this.#runGit(['pull', '--ff-only', 'origin', 'main']);
 
       const newLockHash = sha256File(join(this.#studioDir, 'package-lock.json'));
-      const nmMissing = !existsSync(join(this.#studioDir, 'node_modules', 'xlsx', 'dist', 'xlsx.full.min.js'));
+      const nmMissing = inspectAllOfflineAssets(this.#studioDir).length > 0;
       if (newLockHash !== prevLockHash || nmMissing) {
         job.progress = 78;
         job.message = '检测到依赖变更，正在运行 npm ci...';
