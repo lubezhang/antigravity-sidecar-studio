@@ -634,7 +634,10 @@
         copyBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
           try {
-            await navigator.clipboard.writeText(trimmed);
+            const ok = global.WSClipboard?.writeText
+              ? await global.WSClipboard.writeText(trimmed)
+              : (await navigator.clipboard.writeText(trimmed), true);
+            if (!ok) return;
             copyBtn.textContent = '✓ 已复制';
             setTimeout(() => {
               copyBtn.textContent = '复制';
@@ -1331,7 +1334,10 @@
     setCopyLabel('复制全文');
     copyBtn.addEventListener('click', async () => {
       try {
-        await navigator.clipboard.writeText(text);
+        const ok = global.WSClipboard?.writeText
+          ? await global.WSClipboard.writeText(text)
+          : (await navigator.clipboard.writeText(text), true);
+        if (!ok) return;
         copyBtn.textContent = '✓ 已复制';
         setTimeout(() => {
           setCopyLabel('复制全文');

@@ -101,6 +101,10 @@
             <span class="ws-tab-icon" data-ws-icon="nav-trajectory" data-size="15"></span><span>对话轨迹</span>
             <span id="trajStepBadge" class="ws-badge is-hidden">0</span>
           </button>
+          <button id="tabGit" class="ws-mode-tab" type="button" role="tab" aria-selected="false" data-mode="git">
+            <span class="ws-tab-icon" data-ws-icon="nav-git" data-size="15"></span><span>GIT</span>
+            <span id="gitChangeBadge" class="ws-badge is-hidden">0</span>
+          </button>
         </nav>
       </div>
 
@@ -275,6 +279,163 @@
       </div>
     </section>
 
+    <!-- Git Management View -->
+    <section id="gitPane" class="ws-git-pane is-hidden" aria-label="Git 版本管理">
+      <div class="ws-git-toolbar">
+        <div class="ws-git-toprow">
+          <div class="ws-git-repo-wrap">
+            <select id="gitRootSelect" class="ws-select ws-git-root-select is-hidden" aria-label="切换 Git 仓库"></select>
+            <button id="gitBranchBtn" class="ws-git-branch-pill" type="button" title="查看或切换分支">
+              <span data-ws-icon="git-branch" data-size="13"></span>
+              <span id="gitBranchName" class="ws-git-branch-name">加载中...</span>
+              <span id="gitAheadBehind" class="ws-git-ab is-hidden"></span>
+            </button>
+            <span id="gitStateTag" class="ws-git-state-tag is-hidden"></span>
+          </div>
+          <div class="ws-git-remote-actions">
+            <button id="gitFetchBtn" class="ws-btn-ghost ws-btn-xs" type="button" title="从远程仓库拉取最新引用 (git fetch --prune)">
+              <span data-ws-icon="git-fetch" data-size="12"></span><span>Fetch</span>
+            </button>
+            <button id="gitPullBtn" class="ws-btn-ghost ws-btn-xs" type="button" title="拉取远程更新 (git pull)">
+              <span data-ws-icon="git-pull" data-size="12"></span><span>Pull</span>
+            </button>
+            <button id="gitPushBtn" class="ws-btn-ghost ws-btn-xs" type="button" title="推送本地提交到远程 (git push)">
+              <span data-ws-icon="git-push" data-size="12"></span><span>Push</span>
+            </button>
+            <button id="gitRefreshBtn" class="ws-icon-btn ws-btn-sm" type="button" title="刷新 Git 状态" aria-label="刷新 Git 状态">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6"/>
+                <path d="M13.5 2.5v2.7h-2.7"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="ws-git-subbar">
+          <div id="gitSubtabs" class="ws-seg ws-git-subtabs" role="tablist" aria-label="Git 功能分区">
+            <button type="button" class="is-active" role="tab" aria-selected="true" data-subtab="changes">
+              <span>变更</span><span id="gitChangesCount" class="ws-git-subbadge is-hidden">0</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-subtab="history">
+              <span>历史</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-subtab="branches">
+              <span>分支</span><span id="gitBranchesCount" class="ws-git-subbadge is-hidden">0</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-subtab="stashes">
+              <span>贮藏</span><span id="gitStashesCount" class="ws-git-subbadge is-hidden">0</span>
+            </button>
+          </div>
+          <div class="ws-git-subbar-right">
+            <button id="gitAiReviewBtn" class="ws-btn-ghost ws-btn-xs" type="button" title="将当前仓库变更摘要发给 AI 协助审查">
+              <span data-ws-icon="ui-send" data-size="12"></span><span>AI 审查</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div id="gitEmptyState" class="ws-git-empty is-hidden">
+        <div class="ws-git-empty-icon" data-ws-icon="nav-git" data-size="36"></div>
+        <h4 id="gitEmptyTitle">当前工作区不是 Git 仓库</h4>
+        <p id="gitEmptyDesc">可以在当前目录初始化一个新的 Git 仓库，或切换到包含 Git 仓库的工作区。</p>
+        <div class="ws-git-empty-actions">
+          <button id="gitRetryBtn" class="ws-btn-secondary is-hidden" type="button">重试连接</button>
+          <button id="gitInitBtn" class="ws-btn-primary is-hidden" type="button">初始化 Git 仓库 (git init)</button>
+        </div>
+      </div>
+
+      <div id="gitWorkspace" class="ws-git-workspace">
+        <div id="gitMainCol" class="ws-git-main-col">
+          <!-- Changes Sub-view -->
+          <div id="gitChangesView" class="ws-git-view">
+            <div class="ws-git-commit-box">
+              <textarea id="gitCommitMsg" rows="2" placeholder="输入提交说明（Cmd/Ctrl + Enter 提交）..." spellcheck="false"></textarea>
+              <div class="ws-git-commit-bar">
+                <label class="ws-toggle-label" title="修改上一次提交（git commit --amend）">
+                  <input id="gitAmendCheck" type="checkbox">
+                  <span>Amend</span>
+                </label>
+                <div class="ws-git-commit-btns">
+                  <button id="gitAiCommitBtn" class="ws-btn-ghost ws-btn-xs" type="button" title="让 AI 根据当前变更生成提交说明">
+                    <span data-ws-icon="ui-bolt" data-size="12"></span><span>AI 写说明</span>
+                  </button>
+                  <button id="gitCommitBtn" class="ws-btn-primary ws-btn-xs" type="button">提交</button>
+                </div>
+              </div>
+            </div>
+            <div class="ws-git-filter-row">
+              <div class="ws-search-wrap ws-git-search">
+                <span class="ws-search-icon" data-ws-icon="ui-search" data-size="13"></span>
+                <input id="gitChangesSearch" type="search" placeholder="筛选变更文件路径..." autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <div id="gitChangesList" class="ws-git-scroll"></div>
+          </div>
+
+          <!-- History Sub-view -->
+          <div id="gitHistoryView" class="ws-git-view is-hidden">
+            <div class="ws-git-filter-row">
+              <div class="ws-search-wrap ws-git-search">
+                <span class="ws-search-icon" data-ws-icon="ui-search" data-size="13"></span>
+                <input id="gitLogSearch" type="search" placeholder="搜索提交信息..." autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <div id="gitHistoryList" class="ws-git-scroll"></div>
+            <div id="gitCommitDetailBox" class="ws-git-commit-detail is-hidden"></div>
+          </div>
+
+          <!-- Branches Sub-view -->
+          <div id="gitBranchesView" class="ws-git-view is-hidden">
+            <div class="ws-git-inline-form">
+              <input id="gitNewBranchInput" type="text" placeholder="新分支名称，如 feat/git-tab..." autocomplete="off" spellcheck="false">
+              <button id="gitCreateBranchBtn" class="ws-btn-primary ws-btn-xs" type="button">新建并切换</button>
+            </div>
+            <div id="gitBranchesList" class="ws-git-scroll"></div>
+          </div>
+
+          <!-- Stashes Sub-view -->
+          <div id="gitStashesView" class="ws-git-view is-hidden">
+            <div class="ws-git-inline-form is-stacked">
+              <div class="ws-git-form-row">
+                <input id="gitStashMsgInput" type="text" placeholder="可选贮藏备注..." autocomplete="off" spellcheck="false">
+                <button id="gitStashPushBtn" class="ws-btn-primary ws-btn-xs" type="button">贮藏更改</button>
+              </div>
+              <label class="ws-toggle-label">
+                <input id="gitStashUntrackedCheck" type="checkbox">
+                <span>包含未跟踪文件 (-u)</span>
+              </label>
+            </div>
+            <div id="gitStashesList" class="ws-git-scroll"></div>
+          </div>
+        </div>
+
+        <!-- Diff Viewer Column -->
+        <aside id="gitDiffCol" class="ws-git-diff-col is-empty" aria-label="文件差异预览">
+          <div id="gitDiffHeader" class="ws-git-diff-header is-hidden">
+            <div class="ws-git-diff-title-wrap">
+              <span id="gitDiffModeTag" class="ws-git-diff-tag">工作区</span>
+              <span id="gitDiffFilePath" class="ws-git-diff-path"></span>
+              <span id="gitDiffStats" class="ws-git-diff-stats"></span>
+            </div>
+            <div class="ws-git-diff-actions">
+              <button id="gitDiffToggleStageBtn" class="ws-btn-ghost ws-btn-xs is-hidden" type="button">暂存</button>
+              <button id="gitDiffOpenFileBtn" class="ws-btn-ghost ws-btn-xs is-hidden" type="button" title="在工作台预览此文件">打开</button>
+              <button id="gitDiffCopyBtn" class="ws-icon-btn ws-btn-sm" type="button" title="复制 Diff">
+                <span data-ws-icon="ui-copy" data-size="13"></span>
+              </button>
+              <button id="gitDiffAskAiBtn" class="ws-icon-btn ws-btn-sm" type="button" title="将此 Diff 发给 AI 分析">
+                <span data-ws-icon="ui-send" data-size="13"></span>
+              </button>
+              <button id="gitDiffCloseBtn" class="ws-icon-btn ws-btn-sm" type="button" title="关闭差异预览" aria-label="关闭差异预览">&times;</button>
+            </div>
+          </div>
+          <div id="gitDiffBody" class="ws-git-diff-body">
+            <div class="ws-git-diff-placeholder">点击左侧变更文件或历史提交中的文件查看差异</div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
     <!-- File Tree Context Menu -->
     <div id="treeContextMenu" class="ws-context-menu is-hidden" role="menu">
       <button type="button" data-action="preview" data-scope="file"><span data-ws-icon="ui-eye" data-size="14"></span><span>在预览区打开</span></button>
@@ -333,6 +494,24 @@
         <div class="ws-modal-footer">
           <button id="fileOpCancelBtn" class="ws-btn-secondary" type="button">取消</button>
           <button id="fileOpSubmitBtn" class="ws-btn-primary" type="button">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Generic Inline Confirm Modal (Sandbox-safe replacement for window.confirm) -->
+    <div id="confirmModal" class="ws-modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitleText">
+      <div class="ws-modal ws-confirm-modal">
+        <div class="ws-modal-header">
+          <h4 id="confirmModalTitle"><span id="confirmModalIcon" data-ws-icon="ui-warn" data-size="15"></span><span id="confirmModalTitleText">请确认</span></h4>
+          <button id="confirmModalClose" class="ws-icon-btn ws-btn-sm" type="button" aria-label="关闭">&times;</button>
+        </div>
+        <div class="ws-modal-body">
+          <div id="confirmModalMessage" class="ws-confirm-message"></div>
+          <div id="confirmModalDetail" class="ws-fileop-warn is-hidden"></div>
+        </div>
+        <div class="ws-modal-footer">
+          <button id="confirmModalCancelBtn" class="ws-btn-secondary" type="button">取消</button>
+          <button id="confirmModalOkBtn" class="ws-btn-primary" type="button">确定</button>
         </div>
       </div>
     </div>
@@ -561,6 +740,7 @@
   <script src="/prism-motion.js"></script>
   <script src="/hold-confirm.js"></script>
   <script src="/trajectory-view.js"></script>
+  <script src="/git-view.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

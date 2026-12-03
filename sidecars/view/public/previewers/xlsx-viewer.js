@@ -155,6 +155,7 @@
       onQuoteRequest,
       onStatusBadge,
       onSaveFile,
+      onConfirm,
       showToast,
       registerCleanup,
     } = ctx;
@@ -163,15 +164,19 @@
     let saving = false;
     let editSeq = 0;
     let activeEditDirty = false;
-    let autoSave = prevState?.autoSave !== false;
+    const isCsv = file.ext === '.csv';
+    const isLegacyXls = file.ext === '.xls';
+    let canEdit = Boolean(onSaveFile) && !isLegacyXls;
+    let xlsxEditUnlocked = !isCsv && canEdit ? Boolean(prevState?.xlsxEditUnlocked) : false;
+    let unlockingEdit = false;
+    let autoSave = isCsv ? prevState?.autoSave !== false : prevState?.autoSave === true;
     let autoSaveTimer = null;
     let justSavedTimer = null;
     let keyHandler = null;
     let activeEditFinish = null;
+    let lossyFeatures = [];
 
-    const isCsv = file.ext === '.csv';
-    const isLegacyXls = file.ext === '.xls';
-    let canEdit = Boolean(onSaveFile) && !isLegacyXls;
+    const isEditActive = () => canEdit && (isCsv || xlsxEditUnlocked);
 
     const destroy = () => {
       destroyed = true;
@@ -182,7 +187,11 @@
     registerCleanup?.(destroy);
 
     onStatusBadge?.(
-      isLegacyXls ? 'SheetJS · .xls 只读预览（防公式丢失）' : 'SheetJS · 双击单元格可编辑'
+      isLegacyXls
+        ? 'SheetJS · .xls 只读预览（防公式丢失）'
+        : isCsv
+          ? 'SheetJS · 正在加载表格...'
+          : 'SheetJS · 正在加载表格（默认只读）...'
     );
     const rawUrl = `/api/file/raw?path=${encodeURIComponent(file.path)}&conversationId=${encodeURIComponent(
       conversationId || ''
@@ -236,6 +245,40 @@
         bookVBA: false,
         cellFormula: true,
       });
+    }
+
+    async function inspectXlsxLossyFeatures(arrayBuffer, workbook) {
+      const features = new Set();
+      if (global.JSZip?.loadAsync) {
+        try {
+          const zip = await global.JSZip.loadAsync(arrayBuffer);
+          const names = Object.keys(zip.files || {});
+          for (const n of names) {
+            const lower = n.toLowerCase();
+            if (lower.startsWith('xl/charts/')) features.add('图表');
+            else if (lower.startsWith('xl/drawings/') || lower.startsWith('xl/media/')) features.add('图片/图形');
+            else if (lower.startsWith('xl/comments') || lower.startsWith('xl/threadedcomments')) features.add('批注');
+            else if (lower === 'xl/vbaproject.bin') features.add('宏 (VBA)');
+            else if (lower === 'xl/styles.xml') features.add('单元格样式与字体');
+          }
+        } catch {}
+      }
+      for (const sName of workbook?.SheetNames || []) {
+        const ws = workbook.Sheets?.[sName];
+        if (!ws) continue;
+        if (Array.isArray(ws['!cols']) && ws['!cols'].length) features.add('列宽与排版');
+        if (Array.isArray(ws['!rows']) && ws['!rows'].length) features.add('行高与排版');
+        if (ws['!autofilter']) features.add('自动筛选器');
+      }
+      if (features.size === 0) {
+        features.add('单元格样式与排版');
+      }
+      return Array.from(features);
+    }
+
+    if (!isCsv && !isLegacyXls) {
+      lossyFeatures = await inspectXlsxLossyFeatures(buf, wb);
+      if (destroyed || ctx.isStale?.()) return { getState: () => ({}), destroy };
     }
 
     const sheetNames = wb.SheetNames || [];
@@ -318,12 +361,18 @@
     autoSaveBtn.type = 'button';
     autoSaveBtn.className = `ws-chip-btn ${autoSave ? 'is-active' : ''}`;
     autoSaveBtn.textContent = '自动保存';
-    autoSaveBtn.title = '修改单元格后 1 秒自动写回文件';
+    autoSaveBtn.title = isCsv
+      ? '修改单元格后 1 秒自动写回文件'
+      : '修改单元格后自动写回文件（.xlsx 模式默认关闭，开启后将自动覆写原文件）';
 
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'ws-chip-btn';
     saveBtn.title = '立即保存表格 (Ctrl+S)';
+
+    const editToggleBtn = document.createElement('button');
+    editToggleBtn.type = 'button';
+    editToggleBtn.className = 'ws-chip-btn';
 
     const quoteSelBtn = document.createElement('button');
     quoteSelBtn.type = 'button';
@@ -335,8 +384,10 @@
     quoteSelLabel.textContent = '引用选区';
     quoteSelBtn.append(quoteIconWrap, quoteSelLabel);
 
-    if (canEdit) {
+    if (canEdit && isCsv) {
       right.append(colSelect, filterInput, freezeBtn, addRowBtn, addColBtn, autoSaveBtn, saveBtn, quoteSelBtn);
+    } else if (canEdit) {
+      right.append(colSelect, filterInput, freezeBtn, editToggleBtn, addRowBtn, addColBtn, autoSaveBtn, saveBtn, quoteSelBtn);
     } else {
       right.append(colSelect, filterInput, freezeBtn, quoteSelBtn);
     }
@@ -361,8 +412,41 @@
     let fullRangeEndCol = 0;
     let isSheetTruncated = false;
 
+    function syncCellEditTitles() {
+      const nextTitle = isEditActive()
+        ? '双击直接编辑单元格'
+        : canEdit && !isCsv
+          ? '双击可解锁纯数据编辑（会剥离原样式/图表）'
+          : '';
+      for (const td of scrollEl.querySelectorAll('td[data-r][data-c]')) {
+        if (nextTitle) td.title = nextTitle;
+        else td.removeAttribute('title');
+      }
+    }
+
     function updateSaveUi() {
+      const activeEdit = isEditActive();
       if (canEdit) {
+        if (!isCsv) {
+          const editIcon = global.WSIcons?.render ? global.WSIcons.render('ui-edit', { size: 12 }) : '';
+          editToggleBtn.classList.toggle('is-active', xlsxEditUnlocked);
+          editToggleBtn.innerHTML = `${editIcon}<span>${xlsxEditUnlocked ? '编辑中' : '编辑'}</span>`;
+          editToggleBtn.title = xlsxEditUnlocked
+            ? '点击退出编辑模式（回到只读预览）'
+            : '解锁纯数据编辑（注意：保存会丢失样式/图表/批注）';
+        }
+        addRowBtn.classList.toggle('is-hidden', !activeEdit);
+        addColBtn.classList.toggle('is-hidden', !activeEdit);
+        addRowBtn.disabled = isSheetTruncated;
+        addColBtn.disabled = isSheetTruncated;
+        addRowBtn.title = isSheetTruncated
+          ? '大表已截断预览，禁止增删行列'
+          : '在当前工作表末尾追加一行';
+        addColBtn.title = isSheetTruncated
+          ? '大表已截断预览，禁止增删行列'
+          : '在当前工作表右侧追加一列';
+        autoSaveBtn.classList.toggle('is-hidden', !activeEdit);
+        saveBtn.classList.toggle('is-hidden', !activeEdit);
         saveBtn.classList.toggle('is-dirty', dirty && !saving);
         saveBtn.disabled = saving;
         const saveIcon = global.WSIcons?.render ? global.WSIcons.render('ui-save', { size: 12 }) : '';
@@ -373,17 +457,62 @@
         onStatusBadge?.('SheetJS · .xls 只读预览（防公式丢失）');
       } else if (isCsv && csvMeta?.encoding && csvMeta.encoding !== 'utf8') {
         onStatusBadge?.(`SheetJS · ${csvMeta.encoding.toUpperCase()} CSV 只读预览（防编码损坏）`);
+      } else if (!isCsv && canEdit && !xlsxEditUnlocked) {
+        const special = lossyFeatures.filter((f) => ['图表', '图片/图形', '批注', '宏 (VBA)'].includes(f));
+        onStatusBadge?.(
+          special.length > 0
+            ? `SheetJS · 只读预览（含${special.join('/')}，保护原格式）`
+            : 'SheetJS · 只读预览（保护原样式）'
+        );
       } else if (dirty) {
-        onStatusBadge?.('SheetJS · 未保存修改');
+        onStatusBadge?.(isCsv ? 'SheetJS · 未保存修改' : 'SheetJS · 未保存修改（保存将剥离富格式）');
       } else if (isSheetTruncated) {
-        onStatusBadge?.('SheetJS · 大表已截断预览（禁止增删行列）');
+        onStatusBadge?.(
+          isCsv
+            ? 'SheetJS · 大表已截断预览（禁止增删行列）'
+            : 'SheetJS · 大表已截断，数据编辑中（禁止增删行列，保存将剥离富格式）'
+        );
       } else {
-        onStatusBadge?.('SheetJS · 双击单元格可编辑');
+        onStatusBadge?.(isCsv ? 'SheetJS · 双击单元格可编辑' : 'SheetJS · 数据编辑中（保存将剥离富格式）');
+      }
+    }
+
+    async function requestUnlockXlsxEdit() {
+      if (isEditActive()) return true;
+      if (!canEdit || isCsv || unlockingEdit) return false;
+      if (typeof onConfirm !== 'function') {
+        showToast?.('当前无法弹出编辑确认，请点击「原生打开」编辑', 2400);
+        return false;
+      }
+      unlockingEdit = true;
+      try {
+        const featureSummary = lossyFeatures.join('、');
+        const ok = await onConfirm({
+          title: '解锁 .xlsx 纯数据编辑？',
+          message:
+            '当前使用开源版 SheetJS 引擎编辑 .xlsx，保存写回时仅保留单元格数据与基础公式，会丢失原工作簿的富格式内容。',
+          detail:
+            `本文件检测到：${featureSummary}。\n` +
+            '• 保存后上述样式、列宽、图表、图片或批注将被剥离；\n' +
+            '• 已为您默认关闭「自动保存」，建议先备份或使用右上角「原生打开」。',
+          confirmText: '仍要编辑',
+          cancelText: '保持只读',
+          danger: true,
+          icon: 'ui-warn',
+        });
+        if (!ok || destroyed) return false;
+        xlsxEditUnlocked = true;
+        updateSaveUi();
+        syncCellEditTitles();
+        showToast?.('已解锁数据编辑（已关闭自动保存，按 Ctrl+S 手动写回）', 2400);
+        return true;
+      } finally {
+        unlockingEdit = false;
       }
     }
 
     async function saveWorkbook({ silent = false } = {}) {
-      if (!canEdit || saving) return;
+      if (!isEditActive() || saving) return;
       activeEditFinish?.(true);
       if (!dirty) {
         if (!silent) showToast?.('当前表格无未保存修改', 1200);
@@ -439,7 +568,7 @@
     }
 
     function scheduleAutoSave() {
-      if (!autoSave || !canEdit) return;
+      if (!autoSave || !isEditActive()) return;
       if (autoSaveTimer) clearTimeout(autoSaveTimer);
       autoSaveTimer = setTimeout(() => {
         autoSaveTimer = null;
@@ -828,9 +957,15 @@
           });
 
           if (canEdit) {
-            td.title = '双击直接编辑单元格';
-            td.addEventListener('dblclick', (e) => {
+            td.title = isEditActive()
+              ? '双击直接编辑单元格'
+              : '双击可解锁纯数据编辑（会剥离原样式/图表）';
+            td.addEventListener('dblclick', async (e) => {
               e.stopPropagation();
+              if (!isEditActive()) {
+                const ok = await requestUnlockXlsxEdit();
+                if (!ok || destroyed || !td.isConnected) return;
+              }
               startCellEdit(td, r, c, table);
             });
           }
@@ -871,7 +1006,7 @@
     }
 
     function startCellEdit(td, origRow, colIdx, table) {
-      if (!canEdit || !td) return;
+      if (!isEditActive() || !td) return;
       const anchor = resolveMergeAnchor(origRow, colIdx);
       if (anchor.isMerged && (anchor.r !== origRow || anchor.c !== colIdx)) {
         const anchorTd = table?.querySelector(
@@ -981,7 +1116,7 @@
     });
 
     addRowBtn.addEventListener('click', () => {
-      if (!canEdit || isSheetTruncated) return;
+      if (!isEditActive() || isSheetTruncated) return;
       activeEditFinish?.(true);
       if (maxCol <= 0) maxCol = 4;
       const origRow = currentMatrix.length;
@@ -1006,7 +1141,7 @@
     });
 
     addColBtn.addEventListener('click', () => {
-      if (!canEdit || isSheetTruncated) return;
+      if (!isEditActive() || isSheetTruncated) return;
       activeEditFinish?.(true);
       maxCol += 1;
       for (const row of currentMatrix) {
@@ -1037,6 +1172,23 @@
       scheduleAutoSave();
     });
 
+    editToggleBtn.addEventListener('click', async () => {
+      if (!canEdit || isCsv) return;
+      if (!xlsxEditUnlocked) {
+        await requestUnlockXlsxEdit();
+        return;
+      }
+      activeEditFinish?.(true);
+      if (dirty || activeEditDirty) {
+        showToast?.('当前存在未保存修改，请先点击「保存」或刷新文档后再退出编辑', 2400);
+        return;
+      }
+      xlsxEditUnlocked = false;
+      updateSaveUi();
+      syncCellEditTitles();
+      showToast?.('已切回只读预览', 1400);
+    });
+
     autoSaveBtn.addEventListener('click', () => {
       autoSave = !autoSave;
       autoSaveBtn.classList.toggle('is-active', autoSave);
@@ -1053,7 +1205,7 @@
     });
 
     keyHandler = (e) => {
-      if (destroyed || !canEdit) return;
+      if (destroyed || !isEditActive()) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         if (dirty || scrollEl.contains(document.activeElement)) {
           e.preventDefault();
@@ -1092,6 +1244,7 @@
         filterQuery,
         freezeCol1,
         autoSave,
+        xlsxEditUnlocked,
         rowLimit,
         scrollTop: scrollEl.scrollTop,
       }),

@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { extname, join, posix, resolve, sep } from 'node:path';
+import { extname, join, posix, relative, resolve, sep } from 'node:path';
 
 export const STATIC_MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -76,6 +76,22 @@ export function getVendorManifest(studioDir) {
   return { vendorFiles, vendorDirs };
 }
 
+/**
+ * Return the exact whitelist of offline node_modules files and directories
+ * required at runtime by Sidecar View and the MCP App bridge.
+ */
+export function getOfflineRuntimeAssets(studioDir) {
+  const { vendorFiles, vendorDirs } = getVendorManifest(studioDir);
+  const nm = join(studioDir, 'node_modules');
+  // 离线打包仅运行 server.mjs 与 MCP App，不依赖 require('xlsx')
+  const files = [
+    ...vendorFiles.map(([, diskPath]) => diskPath),
+    join(nm, '@modelcontextprotocol', 'ext-apps', 'dist', 'src', 'app-with-deps.js'),
+  ];
+  const dirs = vendorDirs.map(([, dirPath]) => dirPath);
+  return { files, dirs };
+}
+
 /** Return logical `/vendor/...` routes currently missing or empty on disk without exposing host paths. */
 export function inspectVendorAssets(studioDir) {
   const { vendorFiles, vendorDirs } = getVendorManifest(studioDir);
@@ -87,6 +103,26 @@ export function inspectVendorAssets(studioDir) {
     if (!isNonEmptyDir(dirPath)) missingRoutes.push(prefix);
   }
   return missingRoutes;
+}
+
+/**
+ * Inspect all offline runtime assets (including MCP App SDK and pdf.js dirs).
+ * Returns studioDir-relative paths for any missing files or empty directories.
+ */
+export function inspectAllOfflineAssets(studioDir) {
+  const { files, dirs } = getOfflineRuntimeAssets(studioDir);
+  const missing = [];
+  for (const filePath of files) {
+    if (!isExistingFile(filePath)) {
+      missing.push(relative(studioDir, filePath).replace(/\\/g, '/'));
+    }
+  }
+  for (const dirPath of dirs) {
+    if (!isNonEmptyDir(dirPath)) {
+      missing.push(relative(studioDir, dirPath).replace(/\\/g, '/'));
+    }
+  }
+  return missing;
 }
 
 function makeFileResponder(ResponseClass, diskPath, { cacheControl = 'no-store', missingStatus = 500, routeLabel = '' } = {}) {

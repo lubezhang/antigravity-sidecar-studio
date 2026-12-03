@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -18,6 +18,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   truncateSync,
   unlinkSync,
   unwatchFile,
@@ -41,6 +42,25 @@ import {
   renameWorkspaceEntry,
   revealWorkspaceEntry,
 } from './lib/file-ops.mjs';
+import {
+  checkoutBranch,
+  commitChanges,
+  deleteBranch,
+  discardPaths,
+  fetchRemote,
+  getCommitDetail,
+  getGitDiff,
+  getGitLog,
+  getGitStatus,
+  initRepository,
+  listBranches,
+  listStashes,
+  pullRemote,
+  pushRemote,
+  runStashAction,
+  stagePaths,
+  unstagePaths,
+} from './lib/git.mjs';
 import { OfficeConverter } from './lib/office-converter.mjs';
 import {
   CONV_ID_RE,
@@ -52,6 +72,7 @@ import {
 import {
   createDynamicPublicFileHandler,
   createDynamicVendorDirHandler,
+  getOfflineRuntimeAssets,
   getVendorManifest,
   registerAllStaticAssets,
   STATIC_MIME_TYPES,
@@ -209,6 +230,89 @@ function preserveUiPrefsPatch(req) {
   return sdkRequest;
 }
 
+const MAX_CLIPBOARD_TEXT_BYTES = 512 * 1024;
+
+function runClipboardTool(cmd, args, text, { env } = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      if (err) rejectPromise(err);
+      else resolvePromise();
+    };
+    let child;
+    try {
+      child = spawn(cmd, args, {
+        stdio: ['pipe', 'ignore', 'pipe'],
+        windowsHide: true,
+        env: env ? { ...process.env, ...env } : process.env,
+      });
+    } catch (err) {
+      finish(err);
+      return;
+    }
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGTERM');
+      } catch {}
+      finish(new Error(`${cmd} timed out`));
+    }, 5000);
+    timer.unref?.();
+
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 512) stderr += String(chunk);
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      finish(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) finish(null);
+      else finish(new Error(stderr.trim() || `${cmd} exited with code ${code}`));
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(text, 'utf8');
+  });
+}
+
+async function writeSystemClipboard(text) {
+  const candidates =
+    process.platform === 'darwin'
+      ? [['pbcopy', [], { LANG: process.env.LANG || 'en_US.UTF-8', LC_CTYPE: 'UTF-8' }]]
+      : process.platform === 'win32'
+        ? [
+            [
+              'powershell.exe',
+              [
+                '-NoProfile',
+                '-NonInteractive',
+                '-Command',
+                '[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())',
+              ],
+            ],
+            ['clip.exe', []],
+          ]
+        : [
+            ['wl-copy', []],
+            ['xclip', ['-selection', 'clipboard']],
+            ['xsel', ['--clipboard', '--input']],
+          ];
+
+  let lastErr = null;
+  for (const [cmd, args, env] of candidates) {
+    try {
+      await runClipboardTool(cmd, args, text, { env });
+      return;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw makeHttpError(503, `系统剪贴板工具不可用: ${lastErr?.message || 'unknown error'}`);
+}
+
 export function createStudioServer({
   SidecarApp,
   Response: ResponseClass,
@@ -224,6 +328,7 @@ export function createStudioServer({
   devReloadDebounceMs = 120,
   onDevBackendChange,
   revealLauncher = null,
+  clipboardWriter = null,
   security: externalSecurity = null,
   activeWorkspaceResolver = null,
 } = {}) {
@@ -1483,6 +1588,272 @@ export function createStudioServer({
     'POST'
   );
 
+  // POST /api/clipboard/write — sandbox iframe fallback for copying text to OS clipboard
+  app.api('/api/clipboard/write', async (data) => {
+    try {
+      if (typeof data?.text !== 'string') {
+        throw makeHttpError(400, 'text must be a string');
+      }
+      if (Buffer.byteLength(data.text, 'utf8') > MAX_CLIPBOARD_TEXT_BYTES) {
+        throw makeHttpError(413, 'Clipboard text exceeds 512 KiB limit');
+      }
+      const writer = typeof clipboardWriter === 'function' ? clipboardWriter : writeSystemClipboard;
+      await writer(data.text);
+      return jsonResponse(ResponseClass, { success: true });
+    } catch (err) {
+      return handleApiError(ResponseClass, err);
+    }
+  });
+
+  // ---------- Git Management APIs ----------
+  const resolveGitRoot = (data) => {
+    assertWorkspaceGen(data);
+    return security.assertAllowedRoot(data?.root || '');
+  };
+
+  app.api(
+    '/api/git/status',
+    async (data) => {
+      try {
+        const rootPath = resolveGitRoot(data);
+        const status = await getGitStatus(rootPath);
+        return jsonResponse(ResponseClass, {
+          success: true,
+          generation: security.getGeneration(),
+          ...status,
+        });
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/git/diff',
+    async (data) => {
+      try {
+        const rootPath = resolveGitRoot(data);
+        const staged = data?.staged === '1' || data?.staged === 'true' || data?.staged === true;
+        const untracked =
+          data?.untracked === '1' || data?.untracked === 'true' || data?.untracked === true;
+        const result = await getGitDiff(rootPath, {
+          path: data?.path || '',
+          staged,
+          commit: data?.commit || '',
+          untracked,
+        });
+        return jsonResponse(ResponseClass, { success: true, ...result });
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/git/branches',
+    async (data) => {
+      try {
+        const rootPath = resolveGitRoot(data);
+        const result = await listBranches(rootPath);
+        return jsonResponse(ResponseClass, { success: true, ...result });
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/git/log',
+    async (data) => {
+      try {
+        const rootPath = resolveGitRoot(data);
+        const result = await getGitLog(rootPath, {
+          limit: data?.limit,
+          skip: data?.skip,
+          search: data?.search || '',
+        });
+        return jsonResponse(ResponseClass, { success: true, ...result });
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/git/commit',
+    async (data) => {
+      try {
+        const rootPath = resolveGitRoot(data);
+        const result = await getCommitDetail(rootPath, { hash: data?.hash || '' });
+        return jsonResponse(ResponseClass, { success: true, commit: result });
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/git/stashes',
+    async (data) => {
+      try {
+        const rootPath = resolveGitRoot(data);
+        const result = await listStashes(rootPath);
+        return jsonResponse(ResponseClass, { success: true, ...result });
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'GET'
+  );
+
+  app.api('/api/git/stage', async (data) => {
+    try {
+      const rootPath = resolveGitRoot(data);
+      const result = await stagePaths(rootPath, {
+        paths: Array.isArray(data?.paths) ? data.paths : [],
+        all: Boolean(data?.all),
+      });
+      return jsonResponse(ResponseClass, { success: true, ...result });
+    } catch (err) {
+      return handleApiError(ResponseClass, err);
+    }
+  });
+
+  app.api('/api/git/unstage', async (data) => {
+    try {
+      const rootPath = resolveGitRoot(data);
+      const result = await unstagePaths(rootPath, {
+        paths: Array.isArray(data?.paths) ? data.paths : [],
+        all: Boolean(data?.all),
+      });
+      return jsonResponse(ResponseClass, { success: true, ...result });
+    } catch (err) {
+      return handleApiError(ResponseClass, err);
+    }
+  });
+
+  app.api('/api/git/discard', async (data) => {
+    try {
+      const rootPath = resolveGitRoot(data);
+      const result = await discardPaths(rootPath, {
+        paths: Array.isArray(data?.paths) ? data.paths : [],
+        all: Boolean(data?.all),
+      });
+      return jsonResponse(ResponseClass, { success: true, ...result });
+    } catch (err) {
+      return handleApiError(ResponseClass, err);
+    }
+  });
+
+  app.api('/api/git/commit', async (data) => {
+    try {
+      const rootPath = resolveGitRoot(data);
+      const result = await commitChanges(rootPath, {
+        message: data?.message || '',
+        amend: Boolean(data?.amend),
+      });
+      return jsonResponse(ResponseClass, { success: true, ...result });
+    } catch (err) {
+      return handleApiError(ResponseClass, err);
+    }
+  });
+
+  app.api('/api/git/checkout', async (data) => {
+    try {
+      const rootPath = resolveGitRoot(data);
+      const result = await checkoutBranch(rootPath, {
+        branch: data?.branch || '',
+        create: Boolean(data?.create),
+        startPoint: data?.startPoint || '',
+        isRemote: Boolean(data?.isRemote),
+      });
+      return jsonResponse(ResponseClass, { success: true, ...result });
+    } catch (err) {
+      return handleApiError(ResponseClass, err);
+    }
+  });
+
+  app.api('/api/git/branch/delete', async (data) => {
+    try {
+      const rootPath = resolveGitRoot(data);
+      const result = await deleteBranch(rootPath, {
+        branch: data?.branch || '',
+        force: Boolean(data?.force),
+      });
+      return jsonResponse(ResponseClass, { success: true, ...result });
+    } catch (err) {
+      return handleApiError(ResponseClass, err);
+    }
+  });
+
+  app.api('/api/git/fetch', async (data) => {
+    try {
+      const rootPath = resolveGitRoot(data);
+      const result = await fetchRemote(rootPath, {
+        remote: data?.remote || '',
+        prune: data?.prune !== false,
+      });
+      return jsonResponse(ResponseClass, { success: true, ...result });
+    } catch (err) {
+      return handleApiError(ResponseClass, err);
+    }
+  });
+
+  app.api('/api/git/pull', async (data) => {
+    try {
+      const rootPath = resolveGitRoot(data);
+      const result = await pullRemote(rootPath, {
+        rebase: Boolean(data?.rebase),
+      });
+      return jsonResponse(ResponseClass, { success: true, ...result });
+    } catch (err) {
+      return handleApiError(ResponseClass, err);
+    }
+  });
+
+  app.api('/api/git/push', async (data) => {
+    try {
+      const rootPath = resolveGitRoot(data);
+      const result = await pushRemote(rootPath, {
+        setUpstream: Boolean(data?.setUpstream),
+        remote: data?.remote || '',
+      });
+      return jsonResponse(ResponseClass, { success: true, ...result });
+    } catch (err) {
+      return handleApiError(ResponseClass, err);
+    }
+  });
+
+  app.api('/api/git/stash', async (data) => {
+    try {
+      const rootPath = resolveGitRoot(data);
+      const result = await runStashAction(rootPath, {
+        action: data?.action || '',
+        message: data?.message || '',
+        ref: data?.ref || '',
+        includeUntracked: Boolean(data?.includeUntracked),
+      });
+      return jsonResponse(ResponseClass, { success: true, ...result });
+    } catch (err) {
+      return handleApiError(ResponseClass, err);
+    }
+  });
+
+  app.api('/api/git/init', async (data) => {
+    try {
+      const rootPath = resolveGitRoot(data);
+      const result = await initRepository(rootPath);
+      return jsonResponse(ResponseClass, { success: true, ...result });
+    } catch (err) {
+      return handleApiError(ResponseClass, err);
+    }
+  });
+
   return {
     app,
     security,
@@ -2333,12 +2704,17 @@ async function runSelfTests() {
     });
     assert.equal(rMoveSelf.status, 400);
 
-    // 禁止移动到工作区外
-    const rMoveOutside = await postFileOp('/api/file/move', {
-      sourcePath: movedFileJson.newPath,
-      targetDir: tmpRoot,
-    });
-    assert.equal(rMoveOutside.status, 403);
+      const rMoveOutside = await postFileOp('/api/file/move', {
+        sourcePath: movedFileJson.newPath,
+        targetDir: tmpRoot,
+      });
+      assert.equal(rMoveOutside.status, 403);
+
+      const rMoveEmptyTarget = await postFileOp('/api/file/move', {
+        sourcePath: movedFileJson.newPath,
+        targetDir: '',
+      });
+      assert.equal(rMoveEmptyTarget.status, 400);
 
     // 删除文件
     const rDeleteFile = await postFileOp('/api/file/delete', {
@@ -2372,6 +2748,76 @@ async function runSelfTests() {
       path: createdDirJson.item.path,
     });
     assert.equal(rDeleteEmptyDir.status, 200);
+
+    // 符号链接安全防护测试：禁止重命名/移动符号链接，删除仅解链链接本身不伤及目标（包括 file:// URI）
+    const symTarget = join(wsDir, 'sym-target.md');
+    const symTargetDir = join(wsDir, 'sym-target-dir');
+    const symMovable = join(wsDir, 'sym-movable.md');
+    const outsideTarget = join(tmpRoot, 'outside-target.txt');
+    const symFileLink = join(wsDir, 'sym-file-link.md');
+    const symDirLink = join(wsDir, 'sym-dir-link');
+    const symOutsideLink = join(wsDir, 'sym-outside-link.txt');
+    writeFileSync(symTarget, 'target-content', 'utf8');
+    mkdirSync(symTargetDir, { recursive: true });
+    writeFileSync(symMovable, 'movable-content', 'utf8');
+    writeFileSync(outsideTarget, 'outside-keep', 'utf8');
+
+    let canSymlink = true;
+    try {
+      symlinkSync(symTarget, symFileLink);
+      symlinkSync(symTargetDir, symDirLink, 'dir');
+      symlinkSync(outsideTarget, symOutsideLink);
+    } catch (symErr) {
+      if (process.platform === 'win32' && symErr?.code === 'EPERM') {
+        canSymlink = false;
+        console.log('[sidecar-view --test] skipping symlink file-ops tests (Windows EPERM)');
+      } else {
+        throw symErr;
+      }
+    }
+
+    if (canSymlink) {
+      const rSymRename = await postFileOp('/api/file/rename', {
+        path: symFileLink,
+        newName: 'sym-renamed.md',
+      });
+      assert.equal(rSymRename.status, 403);
+      assert.equal(readFileSync(symTarget, 'utf8'), 'target-content');
+
+      const rSymMoveSrc = await postFileOp('/api/file/move', {
+        sourcePath: symFileLink,
+        targetDir: symTargetDir,
+      });
+      assert.equal(rSymMoveSrc.status, 403);
+      assert.equal(existsSync(symTarget), true);
+
+      const rSymMoveDst = await postFileOp('/api/file/move', {
+        sourcePath: symMovable,
+        targetDir: symDirLink,
+      });
+      assert.equal(rSymMoveDst.status, 403);
+      assert.equal(existsSync(symMovable), true);
+
+      const rSymDelUri = await postFileOp('/api/file/delete', {
+        path: pathToFileURL(symFileLink).href,
+      });
+      assert.equal(rSymDelUri.status, 200);
+      assert.equal(lstatSync(symFileLink, { throwIfNoEntry: false }), undefined);
+      assert.equal(readFileSync(symTarget, 'utf8'), 'target-content');
+
+      const rSymDelOutsideUri = await postFileOp('/api/file/delete', {
+        path: pathToFileURL(symOutsideLink).href,
+      });
+      assert.equal(rSymDelOutsideUri.status, 200);
+      assert.equal(lstatSync(symOutsideLink, { throwIfNoEntry: false }), undefined);
+      assert.equal(readFileSync(outsideTarget, 'utf8'), 'outside-keep');
+
+      rmSync(symDirLink, { force: true });
+      rmSync(symTarget, { force: true });
+      rmSync(symMovable, { force: true });
+      rmSync(symTargetDir, { recursive: true, force: true });
+      rmSync(outsideTarget, { force: true });
+    }
 
     // 在系统文件管理器（Finder）中显示文件及安全边界校验
     const rRevealNoAuth = await postFileOp('/api/file/reveal', { path: sampleMd }, false);
@@ -3240,6 +3686,7 @@ async function runSelfTests() {
     await runUpdaterSelfTests({ SidecarApp, ResponseClass });
     await runDevReloadSelfTests({ SidecarApp, ResponseClass, defaultBase: base });
     await runFileRefMcpSelfTests();
+    await runGitSelfTests({ SidecarApp, ResponseClass });
 
     testSummary = `staticRoutes=${studio.staticInfo.count}, xlsx=${XLSX.version}, converters=${JSON.stringify(healthJson.converters)}`;
   } finally {
@@ -3310,6 +3757,16 @@ function buildTestZipBuffer(entries) {
 
 function makeFakePluginEntries({ version, serverBody, readmeBody, lockBody, deflate = true }) {
   const prefix = 'sidecar-view/';
+  const offlineAssets = getOfflineRuntimeAssets(__dirname);
+  const vendorEntries = [];
+  for (const absFile of offlineAssets.files) {
+    const rel = relative(__dirname, absFile).replace(/\\/g, '/');
+    vendorEntries.push({ name: `${prefix}sidecars/view/${rel}`, data: `// mock ${rel}\n`, deflate });
+  }
+  for (const absDir of offlineAssets.dirs) {
+    const rel = relative(__dirname, absDir).replace(/\\/g, '/');
+    vendorEntries.push({ name: `${prefix}sidecars/view/${rel}/mock.dat`, data: 'mock-dir-asset\n', deflate });
+  }
   return [
     { name: prefix, data: '' },
     {
@@ -3345,11 +3802,7 @@ function makeFakePluginEntries({ version, serverBody, readmeBody, lockBody, defl
     { name: `${prefix}sidecars/view/public/index.html`, data: '<html></html>', deflate },
     { name: `${prefix}sidecars/view/public/app.js`, data: `console.log('${version}');\n`, deflate },
     { name: `${prefix}sidecars/view/scripts/update.mjs`, data: '// cli\n', deflate },
-    {
-      name: `${prefix}sidecars/view/node_modules/xlsx/dist/xlsx.full.min.js`,
-      data: '// xlsx mock\n',
-      deflate,
-    },
+    ...vendorEntries,
     {
       name: `${prefix}sidecars/view/server.mjs`,
       data: serverBody || `export const version = '${version}';\n`,
@@ -3644,6 +4097,54 @@ async function runUpdaterSelfTests({ SidecarApp, ResponseClass }) {
       assert.equal(postRestartUpdater.getStatus().justUpdated, true);
       postRestartUpdater.acknowledgeUpdated();
       assert.equal(postRestartUpdater.getStatus().justUpdated, false);
+
+      // Even if package-lock.json matches, deleting any required vendor asset must force node_modules restoration
+      const repairPlugin = join(tmpUpdRoot, 'plugin-repair');
+      seedPluginDir(repairPlugin, { version: '1.3.0', lockBody: sharedLock });
+      const repairMermaid = join(repairPlugin, 'sidecars', 'view', 'node_modules', 'mermaid', 'dist', 'mermaid.min.js');
+      rmSync(repairMermaid, { force: true });
+      const repairUpdater = new PluginUpdater({
+        pluginRoot: repairPlugin,
+        studioDir: join(repairPlugin, 'sidecars', 'view'),
+        dataDir: join(tmpUpdRoot, 'repair-data'),
+        apiBaseUrl: mockBase,
+        webBaseUrl: mockBase,
+        allowedDownloadHosts: ['127.0.0.1', 'localhost'],
+      });
+      await repairUpdater.checkForUpdates({ force: true });
+      await repairUpdater.startUpdate({ targetVersion: '9.9.9' });
+      const repairJob = await repairUpdater.waitForJob();
+      assert.equal(repairJob.state, 'completed');
+      assert.equal(existsSync(repairMermaid), true, 'missing vendor asset should be restored despite matching lockfile');
+      assert.equal(existsSync(join(tmpUpdRoot, 'repair-data', 'updater-work', repairJob.id)), false, 'workDir should be cleaned up');
+
+      // Negative test: zip missing a required vendor asset must be rejected by #validateStagedPlugin
+      const incompleteEntries = makeFakePluginEntries({
+        version: '9.9.9',
+        lockBody: sharedLock,
+      }).filter((e) => !e.name.endsWith('/mermaid/dist/mermaid.min.js'));
+      currentZipBuf = buildTestZipBuffer(incompleteEntries);
+      currentSha256 = createHash('sha256').update(currentZipBuf).digest('hex');
+      currentDigestSha256 = currentSha256;
+      currentBodySha256 = currentSha256;
+      currentSumsSha256 = currentSha256;
+
+      const incompletePlugin = join(tmpUpdRoot, 'plugin-incomplete');
+      seedPluginDir(incompletePlugin, { version: '1.3.0', lockBody: sharedLock });
+      const incompleteUpdater = new PluginUpdater({
+        pluginRoot: incompletePlugin,
+        studioDir: join(incompletePlugin, 'sidecars', 'view'),
+        dataDir: join(tmpUpdRoot, 'incomplete-data'),
+        apiBaseUrl: mockBase,
+        webBaseUrl: mockBase,
+        allowedDownloadHosts: ['127.0.0.1', 'localhost'],
+      });
+      await incompleteUpdater.checkForUpdates({ force: true });
+      await incompleteUpdater.startUpdate({ targetVersion: '9.9.9' });
+      const incompleteJob = await incompleteUpdater.waitForJob();
+      assert.equal(incompleteJob.state, 'failed');
+      assert.match(incompleteJob.error, /离线依赖不完整/);
+      assert.equal(JSON.parse(readFileSync(join(incompletePlugin, 'plugin.json'), 'utf8')).version, '1.3.0');
     } finally {
       await updStudio.close();
     }
@@ -4148,6 +4649,239 @@ async function runFileRefMcpSelfTests() {
   }
 }
 
+async function runGitSelfTests({ SidecarApp, ResponseClass }) {
+  const tmpGitRoot = mkdtempSync(join(tmpdir(), 'ws-git-test-'));
+  const repoDir = join(tmpGitRoot, 'repo');
+  const outsideFile = join(tmpGitRoot, 'outside.txt');
+  mkdirSync(repoDir, { recursive: true });
+  writeFileSync(outsideFile, 'outside-secret\n', 'utf8');
+
+  const writtenClipboardTexts = [];
+  const studio = createStudioServer({
+    SidecarApp,
+    Response: ResponseClass,
+    appDataDir: join(tmpGitRoot, 'appdata'),
+    cacheDir: join(tmpGitRoot, 'cache'),
+    dataDir: join(tmpGitRoot, 'data'),
+    studioDir: __dirname,
+    clipboardWriter: async (txt) => {
+      writtenClipboardTexts.push(txt);
+    },
+  });
+
+  try {
+    const httpServer = await studio.app.run();
+    const addr = httpServer.address();
+    const base = `http://127.0.0.1:${addr.port}`;
+    const gitToken = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
+    const gitFetch = (urlPath, opts = {}) =>
+      fetch(`${base}${urlPath}`, {
+        ...opts,
+        headers: {
+          ...(gitToken ? { 'X-Sidecar-Token': gitToken } : {}),
+          ...(opts.headers || {}),
+        },
+      });
+    const gitPost = (urlPath, body) =>
+      gitFetch(urlPath, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    const regRes = await gitPost('/api/workspace/register', {
+      workspaceUris: [pathToFileURL(repoDir).href],
+    });
+    assert.equal(regRes.status, 200);
+    const regJson = await regRes.json();
+    const rootPath = regJson.roots[0].path;
+
+    // 1. Static asset check for /git-view.js and #tabGit in index.html
+    const gitJsRes = await fetch(`${base}/git-view.js`);
+    assert.equal(gitJsRes.status, 200, '/git-view.js must be registered as a static asset');
+    const indexHtml = await (await fetch(`${base}/index.html`)).text();
+    assert.ok(indexHtml.includes('id="tabGit"'), 'index.html must include #tabGit');
+    assert.ok(indexHtml.includes('id="gitPane"'), 'index.html must include #gitPane');
+
+    // 2. Non-repo detection
+    const nonRepo = await (
+      await gitFetch(`/api/git/status?root=${encodeURIComponent(rootPath)}`)
+    ).json();
+    assert.equal(nonRepo.success, true);
+    assert.equal(nonRepo.isRepo, false);
+
+    // 3. Init repository
+    const initRes = await gitPost('/api/git/init', { root: rootPath });
+    assert.equal(initRes.status, 200);
+    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: rootPath });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: rootPath });
+
+    // 4. Untracked file -> status + synthetic diff + stage + unstage (unborn HEAD!)
+    writeFileSync(join(rootPath, 'hello.txt'), 'line 1\nline 2\n', 'utf8');
+    const st1 = await (
+      await gitFetch(`/api/git/status?root=${encodeURIComponent(rootPath)}`)
+    ).json();
+    assert.equal(st1.isRepo, true);
+    assert.equal(st1.unborn, true);
+    assert.equal(st1.unstaged.length, 1);
+    assert.equal(st1.unstaged[0].path, 'hello.txt');
+    assert.equal(st1.unstaged[0].untracked, true);
+
+    const diffUntracked = await (
+      await gitFetch(
+        `/api/git/diff?root=${encodeURIComponent(rootPath)}&path=hello.txt&untracked=1`
+      )
+    ).json();
+    assert.equal(diffUntracked.success, true);
+    assert.equal(diffUntracked.additions, 2);
+    assert.ok(diffUntracked.diff.includes('+line 1'));
+
+    const stageRes = await gitPost('/api/git/stage', { root: rootPath, paths: ['hello.txt'] });
+    assert.equal(stageRes.status, 200);
+
+    const unstageUnborn = await gitPost('/api/git/unstage', {
+      root: rootPath,
+      paths: ['hello.txt'],
+    });
+    assert.equal(unstageUnborn.status, 200, 'unstage on unborn HEAD must succeed');
+
+    // Re-stage & commit
+    await gitPost('/api/git/stage', { root: rootPath, all: true });
+    const commitRes = await gitPost('/api/git/commit', {
+      root: rootPath,
+      message: 'feat: initial commit',
+    });
+    assert.equal(commitRes.status, 200);
+    const commitJson = await commitRes.json();
+    assert.ok(commitJson.hash, 'commit must return short hash');
+
+    // 5. Modify file -> diff -> discard -> clean
+    writeFileSync(join(rootPath, 'hello.txt'), 'line 1\nline 2 modified\nline 3\n', 'utf8');
+    const diffMod = await (
+      await gitFetch(`/api/git/diff?root=${encodeURIComponent(rootPath)}&path=hello.txt`)
+    ).json();
+    assert.equal(diffMod.success, true);
+    assert.equal(diffMod.additions, 2);
+    assert.equal(diffMod.deletions, 1);
+
+    const discardRes = await gitPost('/api/git/discard', {
+      root: rootPath,
+      paths: ['hello.txt'],
+    });
+    assert.equal(discardRes.status, 200);
+    assert.equal(readFileSync(join(rootPath, 'hello.txt'), 'utf8'), 'line 1\nline 2\n');
+
+    // 6. Log & commit detail + commit file diff
+    const logJson = await (
+      await gitFetch(`/api/git/log?root=${encodeURIComponent(rootPath)}&limit=10`)
+    ).json();
+    assert.equal(logJson.success, true);
+    assert.equal(logJson.commits.length, 1);
+    assert.equal(logJson.commits[0].subject, 'feat: initial commit');
+
+    const detailJson = await (
+      await gitFetch(
+        `/api/git/commit?root=${encodeURIComponent(rootPath)}&hash=${encodeURIComponent(logJson.commits[0].hash)}`
+      )
+    ).json();
+    assert.equal(detailJson.success, true);
+    assert.equal(detailJson.commit.files.length, 1);
+    assert.equal(detailJson.commit.files[0].path, 'hello.txt');
+
+    const commitDiffJson = await (
+      await gitFetch(
+        `/api/git/diff?root=${encodeURIComponent(rootPath)}&commit=${encodeURIComponent(logJson.commits[0].hash)}&path=hello.txt`
+      )
+    ).json();
+    assert.equal(commitDiffJson.success, true);
+    assert.ok(commitDiffJson.diff.includes('+line 1'));
+
+    // 7. Branches: create, list, switch back, delete
+    const baseBranch = (
+      await (await gitFetch(`/api/git/status?root=${encodeURIComponent(rootPath)}`)).json()
+    ).branch;
+    const createBr = await gitPost('/api/git/checkout', {
+      root: rootPath,
+      branch: 'feat/test-branch',
+      create: true,
+    });
+    assert.equal(createBr.status, 200);
+    const brList = await (
+      await gitFetch(`/api/git/branches?root=${encodeURIComponent(rootPath)}`)
+    ).json();
+    assert.ok(brList.local.some((b) => b.name === 'feat/test-branch' && b.current));
+
+    await gitPost('/api/git/checkout', { root: rootPath, branch: baseBranch });
+    const delBr = await gitPost('/api/git/branch/delete', {
+      root: rootPath,
+      branch: 'feat/test-branch',
+    });
+    assert.equal(delBr.status, 200);
+
+    // 8. Stash push, list, pop
+    writeFileSync(join(rootPath, 'hello.txt'), 'stashed edit\n', 'utf8');
+    const stashPush = await gitPost('/api/git/stash', {
+      root: rootPath,
+      action: 'push',
+      message: 'wip-test',
+    });
+    assert.equal(stashPush.status, 200);
+    const stashesJson = await (
+      await gitFetch(`/api/git/stashes?root=${encodeURIComponent(rootPath)}`)
+    ).json();
+    assert.equal(stashesJson.stashes.length, 1);
+    assert.ok(stashesJson.stashes[0].message.includes('wip-test'));
+
+    const stashPop = await gitPost('/api/git/stash', {
+      root: rootPath,
+      action: 'pop',
+      ref: 'stash@{0}',
+    });
+    assert.equal(stashPop.status, 200);
+    assert.equal(readFileSync(join(rootPath, 'hello.txt'), 'utf8'), 'stashed edit\n');
+
+    // 9. Security boundaries: traversal, .git targeting, bad branch, bad stash ref, out-of-root
+    const travRes = await gitFetch(
+      `/api/git/diff?root=${encodeURIComponent(rootPath)}&path=${encodeURIComponent('../outside.txt')}`
+    );
+    assert.equal(travRes.status, 403, 'path traversal must be rejected');
+
+    const dotGitRes = await gitPost('/api/git/stage', {
+      root: rootPath,
+      paths: ['.git/config'],
+    });
+    assert.equal(dotGitRes.status, 403, '.git internal path must be rejected');
+
+    const badBranchRes = await gitPost('/api/git/checkout', {
+      root: rootPath,
+      branch: '--help',
+    });
+    assert.equal(badBranchRes.status, 400, 'option-like branch name must be rejected');
+
+    const badStashRes = await gitPost('/api/git/stash', {
+      root: rootPath,
+      action: 'drop',
+      ref: '--all',
+    });
+    assert.equal(badStashRes.status, 400, 'invalid stash ref must be rejected');
+
+    const outsideRootRes = await gitFetch(
+      `/api/git/status?root=${encodeURIComponent(tmpGitRoot)}`
+    );
+    assert.equal(outsideRootRes.status, 403, 'unregistered root must be rejected');
+
+    // 10. Clipboard write API (sandbox iframe fallback)
+    const clipRes = await gitPost('/api/clipboard/write', { text: 'sidecars/view/server.mjs' });
+    assert.equal(clipRes.status, 200);
+    assert.deepEqual(writtenClipboardTexts, ['sidecars/view/server.mjs']);
+    const clipBad = await gitPost('/api/clipboard/write', { text: 123 });
+    assert.equal(clipBad.status, 400);
+  } finally {
+    await studio.close();
+    rmSync(tmpGitRoot, { recursive: true, force: true });
+  }
+}
+
 // 兼容通过符号链接（symlink）安装到插件目录时的主模块判定
 const isMain = (() => {
   if (!process.argv[1]) return false;
@@ -4195,6 +4929,7 @@ if (isMain) {
       __filename,
       join(__dirname, 'lib', 'dev-reload.mjs'),
       join(__dirname, 'lib', 'file-ops.mjs'),
+      join(__dirname, 'lib', 'git.mjs'),
       join(__dirname, 'lib', 'gitignore.mjs'),
       join(__dirname, 'lib', 'security.mjs'),
       join(__dirname, 'lib', 'static-registry.mjs'),

@@ -110,6 +110,9 @@
     selectedTreeItem: null,
     inlineRename: null,
     fileOpModalState: null,
+    confirmModalResolver: null,
+    confirmModalPrevFocus: null,
+    confirmModalFocusTimer: null,
     draggedItem: null,
     tabContextTarget: null,
     openTabsFilterQuery: '',
@@ -633,27 +636,67 @@
     showToast,
   });
 
+  const gitCtrl = global.WorkspaceGit?.createGitController
+    ? global.WorkspaceGit.createGitController({
+        badgeEl: $('gitChangeBadge'),
+        getRoots: () => state.roots,
+        getActiveRoot: () => state.activeRoot,
+        getWorkspaceGen: () => state.workspaceGen,
+        onOpenFile: (file) => {
+          const parsed = parseDeepLinkFileParam(file?.path || file?.absPath || '');
+          if (!parsed) return;
+          switchMode('workbench');
+          openFilePreview(parsed, { preview: true });
+        },
+        onWorkspaceMutated: () => {
+          reloadExpandedDirs().catch(() => {});
+          if (state.activeFile) {
+            openFilePreview(state.activeFile, {
+              preserveState: true,
+              preview: isPreviewTabPath(state.activeFile.path),
+            }).catch(() => {});
+          }
+        },
+        showToast,
+        showConfirm: showConfirmModal,
+        sendToAgent,
+        copyText,
+      })
+    : null;
+
+  const MODE_ORDER = ['workbench', 'trajectory', 'git'];
+
   function switchMode(mode) {
+    if (!MODE_ORDER.includes(mode)) return;
     const prevMode = state.mode;
     state.mode = mode;
     $('tabWorkbench').classList.toggle('is-active', mode === 'workbench');
     $('tabTrajectory').classList.toggle('is-active', mode === 'trajectory');
+    $('tabGit')?.classList.toggle('is-active', mode === 'git');
     $('tabWorkbench').setAttribute('aria-selected', String(mode === 'workbench'));
     $('tabTrajectory').setAttribute('aria-selected', String(mode === 'trajectory'));
+    $('tabGit')?.setAttribute('aria-selected', String(mode === 'git'));
     $('workbenchPane').classList.toggle('is-hidden', mode !== 'workbench');
     $('trajectoryPane').classList.toggle('is-hidden', mode !== 'trajectory');
+    $('gitPane')?.classList.toggle('is-hidden', mode !== 'git');
     global.WSPrismMotion?.syncContainer?.(document.querySelector('.ws-mode-tabs'));
     if (prevMode !== mode) {
-      global.WSPrismMotion?.animatePaneSwitch?.(
-        mode === 'trajectory' ? $('trajectoryPane') : $('workbenchPane'),
-        mode === 'trajectory' ? 'right' : 'left',
-      );
+      const targetPane =
+        mode === 'trajectory'
+          ? $('trajectoryPane')
+          : mode === 'git'
+            ? $('gitPane')
+            : $('workbenchPane');
+      const dir = MODE_ORDER.indexOf(mode) >= MODE_ORDER.indexOf(prevMode) ? 'right' : 'left';
+      global.WSPrismMotion?.animatePaneSwitch?.(targetPane, dir);
     }
     trajectoryCtrl.setVisible(mode === 'trajectory');
+    gitCtrl?.setVisible?.(mode === 'git');
   }
 
   $('tabWorkbench').addEventListener('click', () => switchMode('workbench'));
   $('tabTrajectory').addEventListener('click', () => switchMode('trajectory'));
+  $('tabGit')?.addEventListener('click', () => switchMode('git'));
 
   function setTreeCollapsed(collapsed) {
     $('workbenchPane').classList.toggle('is-tree-collapsed', collapsed);
@@ -674,6 +717,24 @@
     const next = !$('workbenchPane').classList.contains('is-tree-collapsed');
     setTreeCollapsed(next);
   });
+  global.addEventListener(
+    'keydown',
+    (e) => {
+      if (!state.confirmModalResolver) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeConfirmModal(false);
+        return;
+      }
+      const inModal = Boolean($('confirmModal')?.contains(e.target));
+      if (!inModal || e.ctrlKey || e.metaKey || e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true
+  );
   global.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.inlineRename) {
       e.preventDefault();
@@ -684,6 +745,7 @@
       e.key === 'F2' &&
       !state.inlineRename &&
       !state.fileOpModalState &&
+      !state.confirmModalResolver &&
       !state.updateModalOpen &&
       state.selectedTreeItem &&
       !isEditableElement(document.activeElement)
@@ -1618,6 +1680,85 @@
     motionClose($('fileOpModal'));
   }
 
+  function closeConfirmModal(result = false) {
+    if (state.confirmModalFocusTimer) {
+      clearTimeout(state.confirmModalFocusTimer);
+      state.confirmModalFocusTimer = null;
+    }
+    const resolver = state.confirmModalResolver;
+    const prevFocus = state.confirmModalPrevFocus;
+    state.confirmModalResolver = null;
+    state.confirmModalPrevFocus = null;
+    motionClose($('confirmModal'));
+    if (typeof resolver === 'function') {
+      resolver(Boolean(result));
+    }
+    if (prevFocus && typeof prevFocus.focus === 'function') {
+      try {
+        prevFocus.focus({ preventScroll: true });
+      } catch {}
+    }
+  }
+
+  function showConfirmModal({
+    title = '请确认',
+    message = '',
+    detail = '',
+    confirmText = '确定',
+    cancelText = '取消',
+    danger = false,
+    icon = 'ui-warn',
+  } = {}) {
+    if (state.confirmModalResolver) {
+      closeConfirmModal(false);
+    }
+    if (state.confirmModalFocusTimer) {
+      clearTimeout(state.confirmModalFocusTimer);
+      state.confirmModalFocusTimer = null;
+    }
+
+    const iconEl = $('confirmModalIcon');
+    if (iconEl && WSIcons?.render) {
+      iconEl.innerHTML = WSIcons.render(icon, { size: 15 });
+    }
+    $('confirmModalTitleText').textContent = title;
+    $('confirmModalMessage').textContent = message;
+
+    const detailEl = $('confirmModalDetail');
+    if (detail) {
+      detailEl.textContent = detail;
+      detailEl.classList.remove('is-hidden');
+    } else {
+      detailEl.textContent = '';
+      detailEl.classList.add('is-hidden');
+    }
+
+    const cancelBtn = $('confirmModalCancelBtn');
+    const okBtn = $('confirmModalOkBtn');
+    cancelBtn.textContent = cancelText;
+    okBtn.textContent = confirmText;
+    okBtn.className = danger ? 'ws-btn-danger' : 'ws-btn-primary';
+
+    state.confirmModalPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    return new Promise((resolve) => {
+      state.confirmModalResolver = resolve;
+      motionOpen($('confirmModal'));
+      state.confirmModalFocusTimer = setTimeout(() => {
+        state.confirmModalFocusTimer = null;
+        if (!state.confirmModalResolver) return;
+        (danger ? cancelBtn : okBtn).focus({ preventScroll: true });
+      }, 30);
+    });
+  }
+
+  $('confirmModalClose')?.addEventListener('click', () => closeConfirmModal(false));
+  $('confirmModalCancelBtn')?.addEventListener('click', () => closeConfirmModal(false));
+  $('confirmModalOkBtn')?.addEventListener('click', () => closeConfirmModal(true));
+  $('confirmModal')?.addEventListener('click', (e) => {
+    if (e.target === $('confirmModal')) closeConfirmModal(false);
+  });
+
   function openFileOpModal(config) {
     state.fileOpModalState = config;
     setFileOpModalError('');
@@ -1843,13 +1984,59 @@
     }
   });
 
-  async function copyText(txt, toastLabel) {
+  function execCommandCopy(str) {
     try {
-      await navigator.clipboard.writeText(txt);
-      showToast(toastLabel);
+      const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const ta = document.createElement('textarea');
+      ta.value = str;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText =
+        'position:fixed;top:-9999px;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
+      document.body.appendChild(ta);
+      ta.focus({ preventScroll: true });
+      ta.select();
+      ta.setSelectionRange(0, str.length);
+      const ok = Boolean(document.execCommand && document.execCommand('copy'));
+      ta.remove();
+      if (prevActive && typeof prevActive.focus === 'function') {
+        try {
+          prevActive.focus({ preventScroll: true });
+        } catch {}
+      }
+      return ok;
     } catch {
-      showToast('剪贴板写入受限');
+      return false;
     }
+  }
+
+  async function writeTextToClipboard(txt) {
+    const str = String(txt ?? '');
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(str);
+        return true;
+      } catch {}
+    }
+    if (execCommandCopy(str)) {
+      return true;
+    }
+    try {
+      await postJson('/api/clipboard/write', { text: str });
+      return true;
+    } catch {}
+    return false;
+  }
+
+  global.WSClipboard = { writeText: writeTextToClipboard };
+
+  async function copyText(txt, toastLabel) {
+    const ok = await writeTextToClipboard(txt);
+    if (ok) {
+      if (toastLabel) showToast(toastLabel);
+      return true;
+    }
+    showToast('剪贴板写入受限');
+    return false;
   }
 
   const IS_MAC_UI = /mac/i.test(navigator.platform || navigator.userAgent || '');
@@ -2065,13 +2252,7 @@
     }
 
     // 兼容独立 Sidecar 降级模式：复制 @相对路径 + 加入右上角暂存篮
-    let copied = false;
-    try {
-      await navigator.clipboard.writeText(atRef);
-      copied = true;
-    } catch {
-      copied = false;
-    }
+    const copied = await writeTextToClipboard(atRef);
 
     let stagedAdded = false;
     let stagedFull = false;
@@ -2213,7 +2394,14 @@
       } catch {}
     }
     if (!ctrl.isDirty?.()) return true;
-    return global.confirm('当前文件有未保存的修改，确定放弃修改并继续吗？');
+    return await showConfirmModal({
+      title: '放弃未保存的修改',
+      message: '当前文件有未保存的修改，继续操作将丢失这些更改。',
+      detail: '如需保留修改，请先点击「取消」并保存当前文档。',
+      confirmText: '放弃修改',
+      cancelText: '取消',
+      danger: true,
+    });
   }
 
   // ---------- Document Preview Engine ----------
@@ -2368,9 +2556,14 @@
         if (res.status === 409 && !force) {
           const conflictMtime = resData?.currentMtimeMs ?? null;
           const conflictVersion = resData?.currentVersion || '';
-          const ok = global.confirm(
-            '该文件在编辑期间已被外部或 AI 更新，是否仍用当前修改覆盖保存？'
-          );
+          const ok = await showConfirmModal({
+            title: '文件保存冲突',
+            message: '该文件在编辑期间已被外部程序或 AI 更新。',
+            detail: '继续覆盖保存将用当前内容替换磁盘上的最新版本。',
+            confirmText: '覆盖保存',
+            cancelText: '取消',
+            danger: true,
+          });
           if (ok) {
             return saveFile({
               content,
@@ -2465,6 +2658,7 @@
       onSaveFile: saveFile,
       onSaveAsFile: saveAsFile,
       onSendToAgent: sendToAgent,
+      onConfirm: showConfirmModal,
       onStatusBadge: (label) => {
         if (openSeq !== state.previewOpenSeq) return;
         if (label) {
@@ -3876,6 +4070,7 @@
       if (data?.success && Number.isFinite(data.rev)) {
         if (state.watchRev && data.rev !== state.watchRev) {
           await reloadExpandedDirs();
+          gitCtrl?.notifyFileChange?.();
         }
         state.watchRev = data.rev;
       }
@@ -3947,6 +4142,7 @@
 
       await reloadExpandedDirs();
       await pollProducedDocs();
+      gitCtrl?.onRootsChanged?.();
     } catch (err) {
       if (regSeq === state.workspaceRegSeq) {
         state.lastRegisteredUrisKey = null;
@@ -4014,6 +4210,8 @@
       });
     }
     if (state.mode === 'trajectory') await trajectoryCtrl.refresh({ force: true });
+    if (state.mode === 'git') await gitCtrl?.refresh?.({ force: true });
+    else gitCtrl?.refresh?.({ force: false });
     showToast('已刷新工作台');
   });
 
@@ -4747,6 +4945,7 @@
       stopDevReloadClient();
       stopUpdatePolling();
       resetUpdateDirtyConfirm();
+      closeConfirmModal(false);
       try {
         state.activeController?.destroy?.();
       } catch {}
@@ -4755,6 +4954,9 @@
       } catch {}
       try {
         trajectoryCtrl?.destroy?.();
+      } catch {}
+      try {
+        gitCtrl?.destroy?.();
       } catch {}
       try {
         closeAllHoldCtrl?.destroy?.();

@@ -200,7 +200,7 @@
 }
 
 :root[data-skin="prism"] #ws-app > :where(
-  #wsStartupError, #wsVendorBanner, .ws-topbar, .ws-produced-strip, .ws-workbench, .ws-trajectory-pane
+  #wsStartupError, #wsVendorBanner, .ws-topbar, .ws-produced-strip, .ws-workbench, .ws-trajectory-pane, .ws-git-pane
 ) {
   position: relative;
 }
@@ -220,7 +220,7 @@
 }
 
 :root[data-skin="prism"] :is(
-  .ws-produced-strip, .ws-preview-header, .ws-subtoolbar, .ws-traj-toolbar,
+  .ws-produced-strip, .ws-preview-header, .ws-subtoolbar, .ws-traj-toolbar, .ws-git-toolbar, .ws-git-diff-header,
   .ws-sheet-tabs, .ws-slide-filmstrip, .ws-notes-drawer
 ) {
   background: var(--prism-glass-chrome);

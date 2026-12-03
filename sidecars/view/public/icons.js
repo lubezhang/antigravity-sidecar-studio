@@ -113,6 +113,13 @@
       <circle cx="12" cy="12" r="1.15" fill="var(--ws-bg, #0f1117)"/>
     </symbol>
 
+    <symbol id="wsi-nav-git" viewBox="0 0 24 24">
+      <circle cx="6.5" cy="6" r="2.35" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75"/>
+      <circle cx="6.5" cy="18" r="2.35" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75"/>
+      <circle cx="17.5" cy="8" r="2.35" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.75"/>
+      <path d="M6.5 8.35v7.3M17.5 10.35c0 3.2-2.2 4.65-6.2 4.65H6.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+
     <symbol id="wsi-nav-produced" viewBox="0 0 24 24">
       <rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="url(#wsg-amber)"/>
       <rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="none" stroke="rgba(255,255,255,0.34)" stroke-width="0.75"/>
@@ -379,6 +386,39 @@
       <path d="M4.8 7h14.4M9.5 7V5.2A1.4 1.4 0 0 1 10.9 3.8h2.2a1.4 1.4 0 0 1 1.4 1.4V7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
       <path d="M6.8 7l.9 12a1.8 1.8 0 0 0 1.8 1.7h5a1.8 1.8 0 0 0 1.8-1.7l.9-12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>
       <path d="M10.2 11.2v5.2M13.8 11.2v5.2" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="wsi-git-branch" viewBox="0 0 24 24">
+      <circle cx="7" cy="6" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <circle cx="7" cy="18" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <circle cx="17" cy="8.5" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+      <path d="M7 8.2v7.6M17 10.7c0 3.1-2.1 4.8-5.8 4.8H7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="wsi-git-commit" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="3.4" fill="none" stroke="currentColor" stroke-width="1.85"/>
+      <path d="M3.5 12h5.1M15.4 12h5.1" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="wsi-git-pull" viewBox="0 0 24 24">
+      <path d="M12 4.5v12.5M7.5 12.8L12 17.3l4.5-4.5M5 19.5h14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="wsi-git-push" viewBox="0 0 24 24">
+      <path d="M12 17V4.5M7.5 8.8L12 4.3l4.5 4.5M5 19.5h14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="wsi-git-fetch" viewBox="0 0 24 24">
+      <path d="M19.5 12a7.5 7.5 0 1 1-2.1-5.2M19.5 4.5v4.3h-4.3" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="wsi-git-plus" viewBox="0 0 24 24">
+      <path d="M12 5.5v13M5.5 12h13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="wsi-git-minus" viewBox="0 0 24 24">
+      <path d="M5.5 12h13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="wsi-git-undo" viewBox="0 0 24 24">
+      <path d="M7.5 8.5L4 12l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M4.5 12h9a5 5 0 1 1 0 10h-2" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="wsi-git-stash" viewBox="0 0 24 24">
+      <path d="M4 9.5L12 5l8 4.5-8 4.5L4 9.5z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>
+      <path d="M4 14.2L12 18.7l8-4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
     </symbol>
   `;
 
