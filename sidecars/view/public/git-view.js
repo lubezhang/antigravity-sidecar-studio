@@ -1110,47 +1110,185 @@
       });
     });
 
+    const btnFlashTimers = new WeakMap();
+    function setRemoteBtnLoading(btn, loading) {
+      if (!btn) return;
+      const prevTimer = btnFlashTimers.get(btn);
+      if (prevTimer) {
+        global.clearTimeout(prevTimer);
+        btnFlashTimers.delete(btn);
+      }
+      btn.classList.remove('is-success', 'is-error');
+      btn.classList.toggle('is-loading', Boolean(loading));
+      btn.setAttribute('aria-busy', String(Boolean(loading)));
+    }
+
+    function flashRemoteBtn(btn, kind) {
+      if (!btn) return;
+      const prevTimer = btnFlashTimers.get(btn);
+      if (prevTimer) global.clearTimeout(prevTimer);
+      btn.classList.remove('is-loading', 'is-success', 'is-error');
+      btn.setAttribute('aria-busy', 'false');
+      if (!kind) return;
+      void btn.offsetWidth;
+      btn.classList.add(kind === 'success' ? 'is-success' : 'is-error');
+      const timer = global.setTimeout(() => {
+        btn.classList.remove('is-success', 'is-error');
+        btnFlashTimers.delete(btn);
+      }, 950);
+      btnFlashTimers.set(btn, timer);
+    }
+
     // Remote Sync
     els.fetchBtn?.addEventListener('click', () =>
       withBusy(async () => {
+        setRemoteBtnLoading(els.fetchBtn, true);
+        let outcome = 'error';
         try {
           const res = await postJson('/api/git/fetch', { root: currentRoot(), prune: true });
           showToast?.(res.output ? `Fetch 完成：${res.output.split('\n')[0]}` : 'Fetch 完成');
           await refreshStatus({ includeSubtab: true });
+          outcome = 'success';
         } catch (err) {
-          showToast?.(`Fetch 失败：${parseErrorMessage(err)}`);
+          showToast?.(`Fetch 失败：${parseErrorMessage(err)}`, 4500);
+        } finally {
+          flashRemoteBtn(els.fetchBtn, outcome);
         }
       })
     );
 
-    els.pullBtn?.addEventListener('click', () =>
-      withBusy(async () => {
+    els.pullBtn?.addEventListener('click', async () => {
+      const root = currentRoot();
+      if (!root) return;
+      let divergentErr = '';
+      await withBusy(async () => {
+        setRemoteBtnLoading(els.pullBtn, true);
+        let outcome = 'error';
         try {
-          const res = await postJson('/api/git/pull', { root: currentRoot() });
+          const res = await postJson('/api/git/pull', { root });
           showToast?.(res.output ? `Pull 完成：${res.output.split('\n')[0]}` : 'Pull 完成');
           await refreshStatus({ includeSubtab: true });
           onWorkspaceMutated?.();
+          outcome = 'success';
         } catch (err) {
-          showToast?.(`Pull 失败：${parseErrorMessage(err)}`);
+          const msg = parseErrorMessage(err);
+          if (
+            /diverg(ent|ing) branches|reconcile divergent|can't be fast-forwarded|not possible to fast-forward/i.test(
+              msg
+            )
+          ) {
+            divergentErr = msg;
+            outcome = '';
+          } else {
+            showToast?.(`Pull 失败：${msg}`, 4500);
+          }
+        } finally {
+          flashRemoteBtn(els.pullBtn, outcome);
         }
-      })
-    );
+      });
+      if (divergentErr) {
+        const useMerge = await showConfirm?.({
+          title: '本地与远程分支已分叉',
+          message:
+            '当前分支无法快进（fast-forward）。是否使用 Merge 方式拉取并合并远程更新（git pull --no-rebase --ff --no-edit）？',
+          detail: divergentErr,
+          confirmText: '拉取并合并 (Merge)',
+          icon: 'git-pull',
+        });
+        if (!useMerge) return;
+        await withBusy(async () => {
+          setRemoteBtnLoading(els.pullBtn, true);
+          let outcome = 'error';
+          try {
+            const res = await postJson('/api/git/pull', { root, merge: true });
+            showToast?.(res.output ? `Pull (Merge) 完成：${res.output.split('\n')[0]}` : 'Pull (Merge) 完成');
+            await refreshStatus({ includeSubtab: true });
+            onWorkspaceMutated?.();
+            outcome = 'success';
+          } catch (err) {
+            showToast?.(`Pull (Merge) 失败：${parseErrorMessage(err)}`, 4500);
+            await refreshStatus({ quiet: true, includeSubtab: true });
+          } finally {
+            flashRemoteBtn(els.pullBtn, outcome);
+          }
+        });
+      }
+    });
 
-    els.pushBtn?.addEventListener('click', () =>
-      withBusy(async () => {
+    els.pushBtn?.addEventListener('click', async () => {
+      const root = currentRoot();
+      if (!root) return;
+      const needUpstream = !statusData?.upstream;
+      let nonFastForwardErr = '';
+      await withBusy(async () => {
+        setRemoteBtnLoading(els.pushBtn, true);
+        let outcome = 'error';
         try {
-          const needUpstream = !statusData?.upstream;
           const res = await postJson('/api/git/push', {
-            root: currentRoot(),
+            root,
             setUpstream: needUpstream,
           });
           showToast?.(res.output ? `Push 完成：${res.output.split('\n')[0]}` : 'Push 完成');
           await refreshStatus({ includeSubtab: true });
+          outcome = 'success';
         } catch (err) {
-          showToast?.(`Push 失败：${parseErrorMessage(err)}`);
+          const msg = parseErrorMessage(err);
+          if (/non-fast-forward|fetch first|\[rejected\]/i.test(msg)) {
+            nonFastForwardErr = msg;
+            outcome = '';
+            await refreshStatus({ quiet: true, includeSubtab: false });
+          } else {
+            showToast?.(`Push 失败：${msg}`, 4500);
+          }
+        } finally {
+          flashRemoteBtn(els.pushBtn, outcome);
         }
-      })
-    );
+      });
+
+      if (nonFastForwardErr) {
+        const doMergeAndPush = await showConfirm?.({
+          title: '推送被拒绝（远程与本地存在分叉）',
+          message:
+            '远程分支包含本地尚未同步的提交（或本地改写了已推送的提交）。是否先使用 Merge 合并远程记录（git pull --no-rebase --ff --no-edit）后再重新推送？',
+          detail: nonFastForwardErr,
+          confirmText: '合并并推送 (Merge)',
+          icon: 'git-push',
+        });
+        if (!doMergeAndPush) return;
+        await withBusy(async () => {
+          setRemoteBtnLoading(els.pullBtn, true);
+          let pullOk = false;
+          try {
+            await postJson('/api/git/pull', { root, merge: true });
+            onWorkspaceMutated?.();
+            pullOk = true;
+          } catch (err) {
+            flashRemoteBtn(els.pullBtn, 'error');
+            showToast?.(`合并失败：${parseErrorMessage(err)}`, 4500);
+            await refreshStatus({ quiet: true, includeSubtab: true });
+            return;
+          }
+          if (pullOk) flashRemoteBtn(els.pullBtn, 'success');
+
+          setRemoteBtnLoading(els.pushBtn, true);
+          let pushOutcome = 'error';
+          try {
+            const res = await postJson('/api/git/push', {
+              root,
+              setUpstream: needUpstream,
+            });
+            showToast?.(res.output ? `已合并并 Push：${res.output.split('\n')[0]}` : '已合并并完成 Push');
+            await refreshStatus({ includeSubtab: true });
+            pushOutcome = 'success';
+          } catch (err) {
+            showToast?.(`推送失败：${parseErrorMessage(err)}`, 4500);
+            await refreshStatus({ quiet: true, includeSubtab: true });
+          } finally {
+            flashRemoteBtn(els.pushBtn, pushOutcome);
+          }
+        });
+      }
+    });
 
     // Commit
     async function handleCommit() {

@@ -1809,6 +1809,7 @@ export function createStudioServer({
       const rootPath = resolveGitRoot(data);
       const result = await pullRemote(rootPath, {
         rebase: Boolean(data?.rebase),
+        merge: Boolean(data?.merge),
       });
       return jsonResponse(ResponseClass, { success: true, ...result });
     } catch (err) {
@@ -1822,6 +1823,7 @@ export function createStudioServer({
       const result = await pushRemote(rootPath, {
         setUpstream: Boolean(data?.setUpstream),
         remote: data?.remote || '',
+        forceWithLease: Boolean(data?.forceWithLease),
       });
       return jsonResponse(ResponseClass, { success: true, ...result });
     } catch (err) {
@@ -4876,6 +4878,37 @@ async function runGitSelfTests({ SidecarApp, ResponseClass }) {
     assert.deepEqual(writtenClipboardTexts, ['sidecars/view/server.mjs']);
     const clipBad = await gitPost('/api/clipboard/write', { text: 123 });
     assert.equal(clipBad.status, 400);
+
+    // 11. Diverged pull with pull.ff=only must succeed when merge=true (--no-rebase --ff --no-edit)
+    const bareRemote = join(tmpGitRoot, 'remote.git');
+    const peerClone = join(tmpGitRoot, 'peer');
+    execFileSync('git', ['init', '--bare', bareRemote]);
+    execFileSync('git', ['remote', 'add', 'origin', bareRemote], { cwd: rootPath });
+    await gitPost('/api/git/stage', { root: rootPath, all: true });
+    await gitPost('/api/git/commit', { root: rootPath, message: 'chore: before push' });
+    const firstPush = await gitPost('/api/git/push', { root: rootPath, setUpstream: true });
+    assert.equal(firstPush.status, 200, 'initial upstream push must succeed');
+
+    execFileSync('git', ['clone', bareRemote, peerClone]);
+    execFileSync('git', ['config', 'user.name', 'Peer User'], { cwd: peerClone });
+    execFileSync('git', ['config', 'user.email', 'peer@example.com'], { cwd: peerClone });
+    writeFileSync(join(peerClone, 'remote-only.txt'), 'from remote\n', 'utf8');
+    execFileSync('git', ['add', 'remote-only.txt'], { cwd: peerClone });
+    execFileSync('git', ['commit', '-m', 'feat: remote commit'], { cwd: peerClone });
+    execFileSync('git', ['push'], { cwd: peerClone });
+
+    writeFileSync(join(rootPath, 'local-only.txt'), 'from local\n', 'utf8');
+    await gitPost('/api/git/stage', { root: rootPath, all: true });
+    await gitPost('/api/git/commit', { root: rootPath, message: 'feat: local commit' });
+    execFileSync('git', ['config', 'pull.ff', 'only'], { cwd: rootPath });
+
+    const pullStrict = await gitPost('/api/git/pull', { root: rootPath });
+    assert.equal(pullStrict.status, 400, 'plain pull under pull.ff=only must reject diverged branch');
+    const pullMerge = await gitPost('/api/git/pull', { root: rootPath, merge: true });
+    assert.equal(pullMerge.status, 200, 'pull with merge=true must override pull.ff=only and merge');
+    assert.ok(existsSync(join(rootPath, 'remote-only.txt')), 'merged remote file must exist');
+    const pushAfterMerge = await gitPost('/api/git/push', { root: rootPath });
+    assert.equal(pushAfterMerge.status, 200, 'push after merge must succeed');
   } finally {
     await studio.close();
     rmSync(tmpGitRoot, { recursive: true, force: true });

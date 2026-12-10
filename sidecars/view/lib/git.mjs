@@ -955,15 +955,22 @@ export async function fetchRemote(rootPath, { remote = '', prune = true } = {}) 
   return { output: (res.stdout || res.stderr || '已完成 Fetch').trim() };
 }
 
-export async function pullRemote(rootPath, { rebase = false } = {}) {
+export async function pullRemote(rootPath, { rebase = false, merge = false } = {}) {
   await assertRepoContext(rootPath);
   const args = ['pull'];
-  if (rebase) args.push('--rebase');
+  if (rebase) {
+    args.push('--rebase');
+  } else if (merge) {
+    args.push('--no-rebase', '--ff', '--no-edit');
+  }
   const res = await runGit(rootPath, args, { timeoutMs: NETWORK_TIMEOUT_MS });
   return { output: (res.stdout || res.stderr || '已完成 Pull').trim() };
 }
 
-export async function pushRemote(rootPath, { setUpstream = false, remote = '' } = {}) {
+export async function pushRemote(
+  rootPath,
+  { setUpstream = false, remote = '', forceWithLease = false } = {}
+) {
   const status = await getGitStatus(rootPath);
   if (!status.isRepo) {
     throw makeHttpError(400, '当前工作区不是 Git 仓库');
@@ -972,6 +979,7 @@ export async function pushRemote(rootPath, { setUpstream = false, remote = '' } 
     throw makeHttpError(400, '当前处于分离头指针（Detached HEAD）状态，请先切换到分支后再推送');
   }
   const args = ['push'];
+  if (forceWithLease) args.push('--force-with-lease');
   if (setUpstream || !status.upstream) {
     const targetRemote = validateRemoteName(remote) || status.remotes[0];
     if (!targetRemote) {
