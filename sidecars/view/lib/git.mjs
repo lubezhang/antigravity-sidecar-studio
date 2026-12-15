@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { isUnderRoot, makeHttpError } from './security.mjs';
 
 const LOCAL_TIMEOUT_MS = 15000;
@@ -9,6 +9,40 @@ const MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 const MAX_DIFF_CHARS = 350_000;
 const MAX_UNTRACKED_DIFF_BYTES = 256 * 1024;
 const MAX_STATUS_ENTRIES = 1000;
+const DEFAULT_SCAN_MAX_DEPTH = 4;
+const DEFAULT_SCAN_MAX_REPOS = 60;
+const DEFAULT_SCAN_MAX_DIRS = 4000;
+const SKIP_SCAN_DIRS = new Set([
+  '.git',
+  '.hg',
+  '.svn',
+  'node_modules',
+  'dist',
+  'build',
+  'out',
+  'target',
+  '.next',
+  '.nuxt',
+  '.svelte-kit',
+  '.turbo',
+  '.cache',
+  '.parcel-cache',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.mypy_cache',
+  '.pytest_cache',
+  'vendor',
+  'Pods',
+  'DerivedData',
+  '.gradle',
+  '.idea',
+  '.vscode',
+  'coverage',
+  '.pnpm-store',
+  '.yarn',
+  '.npm',
+]);
 
 function runGit(cwd, args, { timeoutMs = LOCAL_TIMEOUT_MS, readOnly = false, allowNonZero = false } = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -1048,4 +1082,231 @@ export async function initRepository(rootPath) {
   }
   const res = await runGit(rootPath, ['init']);
   return { output: (res.stdout || res.stderr || '').trim() };
+}
+
+function repoDedupKey(absPath) {
+  let real = resolve(absPath);
+  try {
+    real = realpathSync(real);
+  } catch {}
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? real.toLowerCase()
+    : real;
+}
+
+async function mapConcurrent(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const runWorker = async () => {
+    while (cursor < items.length) {
+      const idx = cursor;
+      cursor += 1;
+      results[idx] = await worker(items[idx], idx);
+    }
+  };
+  const count = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(Array.from({ length: count }, () => runWorker()));
+  return results;
+}
+
+/**
+ * Discover all Git repositories inside the given allowed workspace root paths.
+ * Scans up to `maxDepth` levels (supporting multi-repo parent folders, nested repos,
+ * submodules, and git worktrees where `.git` is a file) without crossing symlinks.
+ */
+export async function discoverGitRepos(
+  rootPaths,
+  {
+    maxDepth = DEFAULT_SCAN_MAX_DEPTH,
+    maxRepos = DEFAULT_SCAN_MAX_REPOS,
+    maxDirs = DEFAULT_SCAN_MAX_DIRS,
+  } = {}
+) {
+  const roots = (Array.isArray(rootPaths) ? rootPaths : [rootPaths]).filter(
+    (p) => typeof p === 'string' && p.trim()
+  );
+  const seenKeys = new Set();
+  const candidates = [];
+  let dirsVisited = 0;
+  let truncated = false;
+
+  const addCandidate = (repoPath, workspaceRoot) => {
+    const key = repoDedupKey(repoPath);
+    if (seenKeys.has(key)) return;
+    if (candidates.length >= maxRepos) {
+      truncated = true;
+      return;
+    }
+    seenKeys.add(key);
+    const rel = toPosixPath(relative(workspaceRoot, repoPath));
+    candidates.push({
+      path: resolve(repoPath),
+      workspaceRoot: resolve(workspaceRoot),
+      name: basename(repoPath) || repoPath,
+      relPath: rel || '.',
+    });
+  };
+
+  for (const rawRoot of roots) {
+    const rootPath = resolve(rawRoot);
+    if (!existsSync(rootPath)) continue;
+    const beforeCount = candidates.length;
+
+    // BFS so shallower repos are always discovered before deeply nested ones
+    const queue = [{ dir: rootPath, depth: 0 }];
+    while (queue.length > 0) {
+      if (candidates.length >= maxRepos || dirsVisited >= maxDirs) {
+        truncated = true;
+        break;
+      }
+      const { dir, depth } = queue.shift();
+      dirsVisited += 1;
+
+      if (existsSync(join(dir, '.git'))) {
+        addCandidate(dir, rootPath);
+      }
+
+      if (depth >= maxDepth) continue;
+
+      let entries;
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+        if (SKIP_SCAN_DIRS.has(entry.name)) continue;
+        queue.push({ dir: join(dir, entry.name), depth: depth + 1 });
+      }
+    }
+
+    // Fallback: workspace root itself may be a subdirectory of a parent git repository
+    if (candidates.length === beforeCount) {
+      const probe = await resolveRepoContext(rootPath);
+      if (!probe.gitAvailable) {
+        return {
+          gitAvailable: false,
+          error: probe.error || '未检测到系统 Git 命令',
+          repos: [],
+          totalChanges: 0,
+          dirtyRepos: 0,
+          truncated: false,
+        };
+      }
+      if (probe.isRepo) {
+        addCandidate(rootPath, rootPath);
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    const firstRoot = roots[0];
+    if (firstRoot && existsSync(firstRoot)) {
+      const probe = await resolveRepoContext(resolve(firstRoot));
+      if (!probe.gitAvailable) {
+        return {
+          gitAvailable: false,
+          error: probe.error || '未检测到系统 Git 命令',
+          repos: [],
+          totalChanges: 0,
+          dirtyRepos: 0,
+          truncated: false,
+        };
+      }
+    }
+    return {
+      gitAvailable: true,
+      repos: [],
+      totalChanges: 0,
+      dirtyRepos: 0,
+      truncated,
+    };
+  }
+
+  let gitAvailable = true;
+  let gitError = '';
+
+  const summaries = await mapConcurrent(candidates, 6, async (cand) => {
+    try {
+      const st = await getGitStatus(cand.path);
+      if (st.gitAvailable === false) {
+        gitAvailable = false;
+        gitError = st.error || gitError;
+        return null;
+      }
+      if (!st.isRepo) return null;
+      return {
+        path: cand.path,
+        workspaceRoot: cand.workspaceRoot,
+        name: cand.name,
+        relPath: cand.relPath,
+        branch: st.branch,
+        shortOid: st.shortOid,
+        detached: st.detached,
+        unborn: st.unborn,
+        upstream: st.upstream,
+        ahead: st.ahead,
+        behind: st.behind,
+        merging: st.merging,
+        rebasing: st.rebasing,
+        cherryPicking: st.cherryPicking,
+        hasRemotes: Array.isArray(st.remotes) && st.remotes.length > 0,
+        remotes: st.remotes || [],
+        stagedCount: (st.staged || []).length,
+        unstagedCount: (st.unstaged || []).length,
+        conflictsCount: (st.conflicts || []).length,
+        totalChanges: st.totalChanges || 0,
+        stashCount: st.stashCount || 0,
+      };
+    } catch {
+      return null;
+    }
+  });
+
+  if (!gitAvailable) {
+    return {
+      gitAvailable: false,
+      error: gitError || '未检测到系统 Git 命令',
+      repos: [],
+      totalChanges: 0,
+      dirtyRepos: 0,
+      truncated: false,
+    };
+  }
+
+  const repos = summaries.filter(Boolean);
+
+  // Disambiguate duplicate repo basenames cleanly
+  const nameFreq = new Map();
+  for (const r of repos) {
+    nameFreq.set(r.name, (nameFreq.get(r.name) || 0) + 1);
+  }
+  for (const r of repos) {
+    r.displayName =
+      (nameFreq.get(r.name) || 0) > 1 && r.relPath !== '.' ? r.relPath : r.name;
+  }
+
+  // Stable order: root repo first, then alphabetical by relPath
+  repos.sort((a, b) => {
+    if (a.relPath === '.' && b.relPath !== '.') return -1;
+    if (b.relPath === '.' && a.relPath !== '.') return 1;
+    return a.relPath.localeCompare(b.relPath);
+  });
+
+  let totalChanges = 0;
+  let dirtyRepos = 0;
+  for (const r of repos) {
+    totalChanges += r.totalChanges;
+    if (r.totalChanges > 0) dirtyRepos += 1;
+  }
+
+  return {
+    gitAvailable: true,
+    repos,
+    totalChanges,
+    dirtyRepos,
+    truncated,
+  };
 }

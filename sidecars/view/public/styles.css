@@ -3917,6 +3917,206 @@ td.ws-pptx-editable:focus {
   overflow: hidden;
 }
 
+.ws-git-repos-bar {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--ws-border);
+  background: color-mix(in srgb, var(--ws-surface) 92%, var(--ws-bg));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ws-git-repos-bar.is-collapsed .ws-git-repos-list {
+  display: none;
+}
+
+.ws-git-repos-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ws-git-repos-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ws-git-repos-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ws-fg);
+}
+
+.ws-git-repos-summary {
+  font-size: 11px;
+  color: var(--ws-muted);
+}
+
+.ws-git-repos-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ws-git-repos-controls .ws-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+#gitFetchAllBtn.is-loading {
+  opacity: 1 !important;
+  background: var(--ws-primary-soft);
+  border-color: color-mix(in srgb, var(--ws-primary) 50%, transparent);
+  color: var(--ws-primary);
+}
+
+#gitFetchAllBtn.is-loading svg {
+  animation: wsGitSpin 0.85s linear infinite;
+}
+
+.ws-git-dirty-toggle.is-active {
+  background: var(--ws-primary-soft);
+  border-color: color-mix(in srgb, var(--ws-primary) 45%, transparent);
+  color: var(--ws-primary);
+}
+
+.ws-git-repos-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 5px;
+  max-height: 136px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ws-git-repo-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-card);
+  color: var(--ws-fg);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: background 0.14s, border-color 0.14s, box-shadow 0.14s;
+}
+
+.ws-git-repo-card:hover {
+  background: var(--ws-card-hover);
+  border-color: var(--ws-border-strong);
+}
+
+.ws-git-repo-card.is-active {
+  background: var(--ws-primary-soft);
+  border-color: color-mix(in srgb, var(--ws-primary) 55%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ws-primary) 25%, transparent);
+}
+
+.ws-git-repo-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ws-git-repo-card-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ws-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ws-git-repo-card-badge {
+  font-family: var(--ws-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0.5px 5.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ws-warn) 22%, transparent);
+  color: var(--ws-warn);
+  flex-shrink: 0;
+}
+
+.ws-git-repo-card-badge.is-conflict {
+  background: color-mix(in srgb, var(--ws-danger) 22%, transparent);
+  color: var(--ws-danger);
+}
+
+.ws-git-repo-card-badge.is-clean {
+  background: color-mix(in srgb, var(--ws-success) 16%, transparent);
+  color: var(--ws-success);
+  font-weight: 500;
+}
+
+.ws-git-repo-card-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--ws-muted);
+  min-width: 0;
+}
+
+.ws-git-repo-card-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-git-repo-card-ab {
+  font-family: var(--ws-font-mono);
+  font-size: 10px;
+  color: var(--ws-primary);
+  flex-shrink: 0;
+}
+
+.ws-git-repo-card-rel {
+  margin-left: auto;
+  font-family: var(--ws-font-mono);
+  font-size: 10px;
+  opacity: 0.72;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 45%;
+}
+
+.ws-git-repo-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 145px;
+  padding: 2.5px 7px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--ws-primary) 35%, var(--ws-border));
+  background: var(--ws-primary-soft);
+  color: var(--ws-fg);
+  font-size: 11.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .ws-git-toolbar {
   padding: 8px 10px;
   border-bottom: 1px solid var(--ws-border);

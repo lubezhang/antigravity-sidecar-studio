@@ -47,6 +47,7 @@ import {
   commitChanges,
   deleteBranch,
   discardPaths,
+  discoverGitRepos,
   fetchRemote,
   getCommitDetail,
   getGitDiff,
@@ -1608,8 +1609,42 @@ export function createStudioServer({
   // ---------- Git Management APIs ----------
   const resolveGitRoot = (data) => {
     assertWorkspaceGen(data);
-    return security.assertAllowedRoot(data?.root || '');
+    const rawTarget =
+      (typeof data?.repo === 'string' && data.repo.trim()) ||
+      (typeof data?.root === 'string' && data.root.trim()) ||
+      '';
+    return security.assertAllowedPath(rawTarget, {
+      appDataDir,
+      convId: effectiveConvId(),
+      mustExist: true,
+      expectDir: true,
+      allowBrain: false,
+    });
   };
+
+  app.api(
+    '/api/git/repos',
+    async (data) => {
+      try {
+        assertWorkspaceGen(data);
+        let scanRoots = [];
+        if (typeof data?.root === 'string' && data.root.trim()) {
+          scanRoots = [security.assertAllowedRoot(data.root.trim())];
+        } else {
+          scanRoots = security.getRoots().map((r) => r.path);
+        }
+        const discovered = await discoverGitRepos(scanRoots);
+        return jsonResponse(ResponseClass, {
+          success: true,
+          generation: security.getGeneration(),
+          ...discovered,
+        });
+      } catch (err) {
+        return handleApiError(ResponseClass, err);
+      }
+    },
+    'GET'
+  );
 
   app.api(
     '/api/git/status',
@@ -4909,6 +4944,82 @@ async function runGitSelfTests({ SidecarApp, ResponseClass }) {
     assert.ok(existsSync(join(rootPath, 'remote-only.txt')), 'merged remote file must exist');
     const pushAfterMerge = await gitPost('/api/git/push', { root: rootPath });
     assert.equal(pushAfterMerge.status, 200, 'push after merge must succeed');
+
+    // 12. Multi-repo workspace discovery & independent child-repo management
+    const multiParent = join(tmpGitRoot, 'multi-workspace');
+    const repoA = join(multiParent, 'frontend');
+    const repoB = join(multiParent, 'services', 'backend');
+    const externalRepo = join(tmpGitRoot, 'external-secret-repo');
+    mkdirSync(repoA, { recursive: true });
+    mkdirSync(repoB, { recursive: true });
+    mkdirSync(externalRepo, { recursive: true });
+    for (const d of [repoA, repoB, externalRepo]) {
+      execFileSync('git', ['init'], { cwd: d });
+      execFileSync('git', ['config', 'user.name', 'Multi User'], { cwd: d });
+      execFileSync('git', ['config', 'user.email', 'multi@example.com'], { cwd: d });
+      writeFileSync(join(d, 'README.md'), `# ${basename(d)}\n`, 'utf8');
+      execFileSync('git', ['add', 'README.md'], { cwd: d });
+      execFileSync('git', ['commit', '-m', `init ${basename(d)}`], { cwd: d });
+    }
+    // Create a symlink inside multiParent pointing to externalRepo (must NOT be scanned or allowed)
+    try {
+      symlinkSync(externalRepo, join(multiParent, 'escaped-link'), 'dir');
+    } catch {}
+
+    // Make changes in both nested repos
+    writeFileSync(join(repoA, 'app.js'), 'console.log("fe");\n', 'utf8');
+    writeFileSync(join(repoB, 'api.js'), 'console.log("be");\n', 'utf8');
+    writeFileSync(join(repoB, 'README.md'), '# backend updated\n', 'utf8');
+
+    const regMulti = await gitPost('/api/workspace/register', {
+      workspaceUris: [pathToFileURL(multiParent).href],
+    });
+    assert.equal(regMulti.status, 200);
+    const multiGen = (await regMulti.json()).generation;
+
+    const reposRes = await gitFetch(`/api/git/repos?workspaceGen=${multiGen}`);
+    assert.equal(reposRes.status, 200, 'GET /api/git/repos must succeed');
+    const reposJson = await reposRes.json();
+    assert.equal(reposJson.success, true);
+    assert.equal(reposJson.repos.length, 2, 'must discover exactly the 2 in-workspace nested repos');
+    assert.equal(reposJson.dirtyRepos, 2);
+    assert.equal(reposJson.totalChanges, 3, 'must aggregate changes across all discovered repos');
+    const feMeta = reposJson.repos.find((r) => r.relPath === 'frontend');
+    const beMeta = reposJson.repos.find((r) => r.relPath === 'services/backend');
+    assert.ok(feMeta && feMeta.totalChanges === 1, 'frontend repo must report 1 change');
+    assert.ok(beMeta && beMeta.totalChanges === 2, 'services/backend repo must report 2 changes');
+    assert.ok(
+      !reposJson.repos.some((r) => r.name === 'escaped-link' || r.name === 'external-secret-repo'),
+      'symlinks escaping workspace must not be discovered'
+    );
+
+    // Stage & commit frontend independently without affecting services/backend
+    const stageFe = await gitPost('/api/git/stage', {
+      root: feMeta.path,
+      all: true,
+      workspaceGen: multiGen,
+    });
+    assert.equal(stageFe.status, 200);
+    const commitFe = await gitPost('/api/git/commit', {
+      root: feMeta.path,
+      message: 'feat(fe): add app.js',
+      workspaceGen: multiGen,
+    });
+    assert.equal(commitFe.status, 200);
+
+    const reposAfter = await (
+      await gitFetch(`/api/git/repos?workspaceGen=${multiGen}`)
+    ).json();
+    assert.equal(reposAfter.dirtyRepos, 1);
+    assert.equal(reposAfter.totalChanges, 2);
+    assert.equal(reposAfter.repos.find((r) => r.relPath === 'frontend').totalChanges, 0);
+    assert.equal(reposAfter.repos.find((r) => r.relPath === 'services/backend').totalChanges, 2);
+
+    // Symlinked external repo must be rejected with 403
+    const symlinkEscape = await gitFetch(
+      `/api/git/status?root=${encodeURIComponent(join(multiParent, 'escaped-link'))}&workspaceGen=${multiGen}`
+    );
+    assert.equal(symlinkEscape.status, 403, 'symlink escaping workspace root must be rejected');
   } finally {
     await studio.close();
     rmSync(tmpGitRoot, { recursive: true, force: true });

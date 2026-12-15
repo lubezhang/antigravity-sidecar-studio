@@ -281,10 +281,29 @@
 
     <!-- Git Management View -->
     <section id="gitPane" class="ws-git-pane is-hidden" aria-label="Git 版本管理">
+      <!-- Multi-Repo Overview Bar (shown automatically when >= 2 Git repos are discovered) -->
+      <div id="gitReposBar" class="ws-git-repos-bar is-hidden">
+        <div class="ws-git-repos-head">
+          <div class="ws-git-repos-title-wrap">
+            <span class="ws-git-repos-title">Git 仓库</span>
+            <span id="gitReposSummary" class="ws-git-repos-summary">0 个</span>
+          </div>
+          <div class="ws-git-repos-controls">
+            <button id="gitDirtyOnlyBtn" class="ws-chip-btn ws-git-dirty-toggle" type="button" aria-pressed="false" title="仅显示有未提交更改的仓库">仅看有变更</button>
+            <button id="gitFetchAllBtn" class="ws-btn-ghost ws-btn-xs" type="button" title="对所有已配置远程的仓库执行 git fetch --prune">
+              <span data-ws-icon="git-fetch" data-size="11"></span><span>全部 Fetch</span>
+            </button>
+            <button id="gitReposCollapseBtn" class="ws-icon-btn ws-btn-sm" type="button" title="展开/收起仓库列表" aria-expanded="true" aria-label="展开或收起仓库列表">▾</button>
+          </div>
+        </div>
+        <div id="gitReposList" class="ws-git-repos-list" role="listbox" aria-label="工作区 Git 仓库列表"></div>
+      </div>
+
       <div class="ws-git-toolbar">
         <div class="ws-git-toprow">
           <div class="ws-git-repo-wrap">
             <select id="gitRootSelect" class="ws-select ws-git-root-select is-hidden" aria-label="切换 Git 仓库"></select>
+            <span id="gitActiveRepoTag" class="ws-git-repo-tag is-hidden"></span>
             <button id="gitBranchBtn" class="ws-git-branch-pill" type="button" title="查看或切换分支">
               <span data-ws-icon="git-branch" data-size="13"></span>
               <span id="gitBranchName" class="ws-git-branch-name">加载中...</span>

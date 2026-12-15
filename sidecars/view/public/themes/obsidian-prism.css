@@ -220,7 +220,7 @@
 }
 
 :root[data-skin="prism"] :is(
-  .ws-produced-strip, .ws-preview-header, .ws-subtoolbar, .ws-traj-toolbar, .ws-git-toolbar, .ws-git-diff-header,
+  .ws-produced-strip, .ws-preview-header, .ws-subtoolbar, .ws-traj-toolbar, .ws-git-repos-bar, .ws-git-toolbar, .ws-git-diff-header,
   .ws-sheet-tabs, .ws-slide-filmstrip, .ws-notes-drawer
 ) {
   background: var(--prism-glass-chrome);

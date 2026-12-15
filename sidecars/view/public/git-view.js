@@ -122,7 +122,14 @@
     const $ = (id) => global.document.getElementById(id);
 
     const els = {
+      reposBar: $('gitReposBar'),
+      reposSummary: $('gitReposSummary'),
+      dirtyOnlyBtn: $('gitDirtyOnlyBtn'),
+      fetchAllBtn: $('gitFetchAllBtn'),
+      reposCollapseBtn: $('gitReposCollapseBtn'),
+      reposList: $('gitReposList'),
       rootSelect: $('gitRootSelect'),
+      activeRepoTag: $('gitActiveRepoTag'),
       branchBtn: $('gitBranchBtn'),
       branchName: $('gitBranchName'),
       aheadBehind: $('gitAheadBehind'),
@@ -177,6 +184,11 @@
 
     let visible = false;
     let selectedRoot = '';
+    let discoveredRepos = [];
+    let selectedRepoPath = '';
+    let reposTruncated = false;
+    let dirtyOnlyRepos = false;
+    let reposBarCollapsed = false;
     let activeSubtab = 'changes'; // 'changes' | 'history' | 'branches' | 'stashes'
     let statusData = null;
     let statusError = null; // { status: number, message: string } | null
@@ -196,6 +208,8 @@
     let logSearchTimer = null;
     let statusSeq = 0;
     let diffSeq = 0;
+    const commitDrafts = new Map();
+    const commitAmends = new Map();
 
     function buildQuery(params) {
       const usp = new URLSearchParams();
@@ -247,7 +261,7 @@
       return payload;
     }
 
-    function currentRoot() {
+    function currentWorkspaceRoot() {
       const roots = getRoots?.() || [];
       if (selectedRoot && roots.some((r) => r.path === selectedRoot)) {
         return selectedRoot;
@@ -261,11 +275,201 @@
       return selectedRoot;
     }
 
+    function currentRepoMeta() {
+      if (!selectedRepoPath) return null;
+      return discoveredRepos.find((r) => r.path === selectedRepoPath) || null;
+    }
+
+    function currentRoot() {
+      if (selectedRepoPath && discoveredRepos.some((r) => r.path === selectedRepoPath)) {
+        return selectedRepoPath;
+      }
+      return currentWorkspaceRoot();
+    }
+
+    function saveCurrentDraft() {
+      const key = currentRoot();
+      if (!key) return;
+      if (els.commitMsg) commitDrafts.set(key, els.commitMsg.value || '');
+      if (els.amendCheck) commitAmends.set(key, Boolean(els.amendCheck.checked));
+    }
+
+    function restoreDraftForRepo(repoPath) {
+      if (els.commitMsg) {
+        els.commitMsg.value = (repoPath && commitDrafts.get(repoPath)) || '';
+      }
+      if (els.amendCheck) {
+        els.amendCheck.checked = Boolean(repoPath && commitAmends.get(repoPath));
+      }
+      updateCommitPlaceholder();
+    }
+
+    function updateCommitPlaceholder() {
+      if (!els.commitMsg) return;
+      const meta = currentRepoMeta();
+      if (meta && (discoveredRepos.length > 1 || meta.relPath !== '.')) {
+        els.commitMsg.placeholder = `提交到 ${meta.displayName}（Cmd/Ctrl + Enter 提交）...`;
+      } else {
+        els.commitMsg.placeholder = '输入提交说明（Cmd/Ctrl + Enter 提交）...';
+      }
+    }
+
+    function recomputeTotalBadge() {
+      if (discoveredRepos.length > 0) {
+        let sum = 0;
+        for (const r of discoveredRepos) sum += Number(r.totalChanges) || 0;
+        updateTopBadge(sum);
+        return;
+      }
+      updateTopBadge(statusData?.isRepo ? statusData.totalChanges : 0);
+    }
+
+    function syncActiveRepoSummaryFromStatus(res) {
+      if (!res?.isRepo) return;
+      const targetPath = currentRoot();
+      const idx = discoveredRepos.findIndex((r) => r.path === targetPath);
+      if (idx === -1) return;
+      const prev = discoveredRepos[idx];
+      discoveredRepos[idx] = {
+        ...prev,
+        branch: res.branch,
+        shortOid: res.shortOid,
+        detached: res.detached,
+        unborn: res.unborn,
+        upstream: res.upstream,
+        ahead: res.ahead,
+        behind: res.behind,
+        merging: res.merging,
+        rebasing: res.rebasing,
+        cherryPicking: res.cherryPicking,
+        hasRemotes: Array.isArray(res.remotes) && res.remotes.length > 0,
+        remotes: res.remotes || [],
+        stagedCount: (res.staged || []).length,
+        unstagedCount: (res.unstaged || []).length,
+        conflictsCount: (res.conflicts || []).length,
+        totalChanges: res.totalChanges || 0,
+        stashCount: res.stashCount || 0,
+      };
+    }
+
+    function renderReposBar() {
+      if (!els.reposBar || !els.reposList) return;
+      const multi = discoveredRepos.length > 1;
+      els.reposBar.classList.toggle('is-hidden', !multi);
+      els.reposBar.classList.toggle('is-collapsed', reposBarCollapsed);
+
+      if (els.reposCollapseBtn) {
+        els.reposCollapseBtn.textContent = reposBarCollapsed ? '▸' : '▾';
+        els.reposCollapseBtn.setAttribute('aria-expanded', String(!reposBarCollapsed));
+      }
+
+      const activeMeta = currentRepoMeta();
+      if (els.activeRepoTag) {
+        if (activeMeta && (multi || activeMeta.relPath !== '.')) {
+          els.activeRepoTag.textContent = activeMeta.displayName;
+          els.activeRepoTag.title =
+            activeMeta.relPath && activeMeta.relPath !== '.'
+              ? `${activeMeta.displayName} (${activeMeta.relPath})`
+              : activeMeta.path;
+          els.activeRepoTag.classList.remove('is-hidden');
+        } else {
+          els.activeRepoTag.classList.add('is-hidden');
+        }
+      }
+
+      if (!multi) {
+        syncRootSelector();
+        return;
+      }
+
+      let dirtyCount = 0;
+      let totalChanges = 0;
+      for (const r of discoveredRepos) {
+        totalChanges += Number(r.totalChanges) || 0;
+        if (r.totalChanges > 0) dirtyCount += 1;
+      }
+      if (els.reposSummary) {
+        const truncNote = reposTruncated ? '+' : '';
+        els.reposSummary.textContent =
+          dirtyCount > 0
+            ? `共 ${discoveredRepos.length}${truncNote} 个 · ${dirtyCount} 个有变更（${totalChanges} 处）`
+            : `共 ${discoveredRepos.length}${truncNote} 个 · 全部干净`;
+      }
+      if (els.dirtyOnlyBtn) {
+        els.dirtyOnlyBtn.classList.toggle('is-active', dirtyOnlyRepos);
+        els.dirtyOnlyBtn.setAttribute('aria-pressed', String(dirtyOnlyRepos));
+      }
+      if (els.fetchAllBtn) {
+        const anyRemotes = discoveredRepos.some((r) => r.hasRemotes);
+        els.fetchAllBtn.disabled = busyOp || !anyRemotes;
+        els.fetchAllBtn.title = anyRemotes
+          ? '对所有已配置远程的仓库执行 git fetch --prune'
+          : '当前所有仓库均未配置远程仓库';
+      }
+
+      const listToShow = dirtyOnlyRepos
+        ? discoveredRepos.filter((r) => r.totalChanges > 0 || r.path === selectedRepoPath)
+        : discoveredRepos;
+
+      if (!listToShow.length) {
+        els.reposList.innerHTML =
+          '<div class="ws-git-clean-msg" style="grid-column:1/-1;padding:8px">所有仓库工作区均干净</div>';
+      } else {
+        els.reposList.innerHTML = listToShow
+          .map((r) => {
+            const isActive = r.path === selectedRepoPath;
+            const branchLabel = r.detached
+              ? `HEAD (${r.shortOid || 'detached'})`
+              : r.branch || 'HEAD';
+            const abParts = [];
+            if (r.ahead > 0) abParts.push(`↑${r.ahead}`);
+            if (r.behind > 0) abParts.push(`↓${r.behind}`);
+            let badgeHtml = '';
+            if (r.conflictsCount > 0) {
+              badgeHtml = `<span class="ws-git-repo-card-badge is-conflict" title="存在 ${r.conflictsCount} 个合并冲突">!${r.conflictsCount}</span>`;
+            } else if (r.totalChanges > 0) {
+              badgeHtml = `<span class="ws-git-repo-card-badge" title="已暂存 ${r.stagedCount} · 未暂存 ${r.unstagedCount}">${r.totalChanges}</span>`;
+            } else {
+              badgeHtml = '<span class="ws-git-repo-card-badge is-clean">干净</span>';
+            }
+            const relHint = r.relPath && r.relPath !== '.' && r.relPath !== r.displayName ? r.relPath : '';
+            const stateHint = r.merging ? '合并中' : r.rebasing ? '变基中' : r.cherryPicking ? '拣选中' : '';
+            return `
+              <button type="button" class="ws-git-repo-card${isActive ? ' is-active' : ''}" role="option" aria-selected="${isActive}" data-repo-path="${escapeHtml(r.path)}" title="${escapeHtml(r.path)}">
+                <div class="ws-git-repo-card-top">
+                  <span class="ws-git-repo-card-name">${escapeHtml(r.displayName)}</span>
+                  ${badgeHtml}
+                </div>
+                <div class="ws-git-repo-card-sub">
+                  <span class="ws-git-repo-card-branch">${iconHtml('git-branch', 11)}<span>${escapeHtml(branchLabel)}</span></span>
+                  ${abParts.length ? `<span class="ws-git-repo-card-ab">${escapeHtml(abParts.join(' '))}</span>` : ''}
+                  ${stateHint ? `<span class="ws-git-state-tag" style="padding:0 5px;font-size:9.5px">${escapeHtml(stateHint)}</span>` : ''}
+                  ${relHint ? `<span class="ws-git-repo-card-rel">${escapeHtml(relHint)}</span>` : ''}
+                </div>
+              </button>
+            `;
+          })
+          .join('');
+      }
+      syncRootSelector();
+    }
+
     function syncRootSelector() {
-      const roots = getRoots?.() || [];
-      const cur = currentRoot();
       if (!els.rootSelect) return;
-      if (roots.length > 1) {
+      if (discoveredRepos.length > 1 && reposBarCollapsed) {
+        els.rootSelect.innerHTML = discoveredRepos
+          .map((r) => {
+            const suffix = r.totalChanges > 0 ? ` (${r.totalChanges})` : '';
+            return `<option value="${escapeHtml(r.path)}">${escapeHtml(r.displayName + suffix)}</option>`;
+          })
+          .join('');
+        els.rootSelect.value = selectedRepoPath;
+        els.rootSelect.classList.remove('is-hidden');
+        return;
+      }
+      const roots = getRoots?.() || [];
+      const cur = currentWorkspaceRoot();
+      if (discoveredRepos.length <= 1 && roots.length > 1) {
         els.rootSelect.innerHTML = roots
           .map((r) => `<option value="${escapeHtml(r.path)}">${escapeHtml(r.name || r.path)}</option>`)
           .join('');
@@ -274,6 +478,27 @@
       } else {
         els.rootSelect.classList.add('is-hidden');
       }
+    }
+
+    function selectRepo(repoPath) {
+      if (!repoPath || repoPath === selectedRepoPath) return;
+      if (!discoveredRepos.some((r) => r.path === repoPath)) return;
+      saveCurrentDraft();
+      selectedRepoPath = repoPath;
+      statusData = null;
+      statusError = null;
+      branchesData = null;
+      logCommits = [];
+      logHasMore = false;
+      selectedCommitHash = '';
+      selectedCommitDetail = null;
+      stashesData = [];
+      restoreDraftForRepo(repoPath);
+      closeDiffView();
+      renderReposBar();
+      renderHeader();
+      renderEmptyOrWorkspace();
+      refreshStatus({ quiet: false, includeSubtab: true, scanRepos: false });
     }
 
     function updateTopBadge(count) {
@@ -322,6 +547,10 @@
       }
       if (els.aiReviewBtn) els.aiReviewBtn.disabled = !isRepo;
       if (els.branchBtn) els.branchBtn.disabled = !isRepo;
+      if (els.fetchAllBtn) {
+        const anyRemotes = discoveredRepos.some((r) => r.hasRemotes);
+        els.fetchAllBtn.disabled = busyOp || !anyRemotes;
+      }
     }
 
     function renderHeader() {
@@ -425,8 +654,9 @@
           els.retryBtn?.classList.remove('is-hidden');
           els.initBtn.classList.add('is-hidden');
         } else {
-          els.emptyTitle.textContent = '当前工作区不是 Git 仓库';
-          els.emptyDesc.textContent = '可以在当前目录初始化一个新的 Git 仓库，以便跟踪更改与提交历史。';
+          els.emptyTitle.textContent = '当前工作区未发现 Git 仓库';
+          els.emptyDesc.textContent =
+            '已自动扫描工作区及子目录但未发现 Git 仓库。可以在当前目录初始化一个新仓库，或打开包含多个 Git 仓库的父目录。';
           els.retryBtn?.classList.add('is-hidden');
           els.initBtn.classList.remove('is-hidden');
         }
@@ -923,12 +1153,15 @@
       renderStashesList();
     }
 
-    async function refreshStatus({ quiet = false, includeSubtab = true } = {}) {
-      const root = currentRoot();
-      if (!root) {
+    async function refreshStatus({ quiet = false, includeSubtab = true, scanRepos = true } = {}) {
+      const wsRoot = currentWorkspaceRoot();
+      if (!wsRoot) {
+        discoveredRepos = [];
+        selectedRepoPath = '';
         statusData = null;
         statusError = null;
         updateTopBadge(0);
+        renderReposBar();
         renderHeader();
         renderEmptyOrWorkspace();
         return;
@@ -936,12 +1169,72 @@
 
       const seq = ++statusSeq;
       try {
-        const res = await getJson('/api/git/status', { root });
+        if (scanRepos) {
+          try {
+            const reposRes = await getJson('/api/git/repos', {});
+            if (seq !== statusSeq) return;
+            if (reposRes?.gitAvailable === false) {
+              discoveredRepos = [];
+              selectedRepoPath = '';
+              reposTruncated = false;
+              statusData = { isRepo: false, gitAvailable: false, error: reposRes.error };
+              statusError = null;
+              recomputeTotalBadge();
+              renderReposBar();
+              renderHeader();
+              renderEmptyOrWorkspace();
+              closeDiffView();
+              return;
+            }
+            const nextRepos = Array.isArray(reposRes?.repos) ? reposRes.repos : [];
+            discoveredRepos = nextRepos;
+            reposTruncated = Boolean(reposRes?.truncated);
+
+            if (nextRepos.length === 0) {
+              selectedRepoPath = '';
+              statusData = { isRepo: false, gitAvailable: true, root: wsRoot };
+              statusError = null;
+              recomputeTotalBadge();
+              renderReposBar();
+              renderHeader();
+              renderEmptyOrWorkspace();
+              closeDiffView();
+              return;
+            }
+
+            const prevSelected = selectedRepoPath;
+            if (!selectedRepoPath || !nextRepos.some((r) => r.path === selectedRepoPath)) {
+              const firstDirty = nextRepos.find((r) => r.totalChanges > 0);
+              selectedRepoPath = (firstDirty || nextRepos[0]).path;
+            }
+            if (prevSelected !== selectedRepoPath) {
+              restoreDraftForRepo(selectedRepoPath);
+            } else {
+              updateCommitPlaceholder();
+            }
+            renderReposBar();
+          } catch (scanErr) {
+            if (seq !== statusSeq) return;
+            // 兼容尚未重启加载 /api/git/repos 的旧后端：降级到单根目录 /api/git/status
+            if (Number(scanErr?.status) !== 404) {
+              throw scanErr;
+            }
+            discoveredRepos = [];
+            selectedRepoPath = '';
+            renderReposBar();
+          }
+        }
+
+        const repoRoot = currentRoot();
+        const res = await getJson('/api/git/status', { root: repoRoot });
         if (seq !== statusSeq) return;
         statusData = res;
         statusError = null;
-        updateTopBadge(res.isRepo ? res.totalChanges : 0);
+        syncActiveRepoSummaryFromStatus(res);
+        recomputeTotalBadge();
+        renderReposBar();
         renderHeader();
+        updateCommitPlaceholder();
         const ready = renderEmptyOrWorkspace();
         if (!ready) {
           closeDiffView();
@@ -1051,8 +1344,63 @@
     }
 
     // ---------- Event Bindings ----------
+    els.reposList?.addEventListener('click', (e) => {
+      const card = e.target.closest('.ws-git-repo-card[data-repo-path]');
+      if (!card) return;
+      selectRepo(card.dataset.repoPath);
+    });
+
+    els.dirtyOnlyBtn?.addEventListener('click', () => {
+      dirtyOnlyRepos = !dirtyOnlyRepos;
+      renderReposBar();
+    });
+
+    els.reposCollapseBtn?.addEventListener('click', () => {
+      reposBarCollapsed = !reposBarCollapsed;
+      renderReposBar();
+    });
+
+    els.fetchAllBtn?.addEventListener('click', () =>
+      withBusy(async () => {
+        const targets = discoveredRepos.filter((r) => r.hasRemotes);
+        if (!targets.length) {
+          showToast?.('当前没有配置远程的仓库');
+          return;
+        }
+        setRemoteBtnLoading(els.fetchAllBtn, true);
+        let okCount = 0;
+        let failCount = 0;
+        try {
+          for (const repo of targets) {
+            try {
+              await postJson('/api/git/fetch', { root: repo.path, prune: true });
+              okCount += 1;
+            } catch {
+              failCount += 1;
+            }
+          }
+          await refreshStatus({ includeSubtab: true, scanRepos: true });
+          if (failCount === 0) {
+            showToast?.(`已完成全部 Fetch（${okCount} 个仓库）`);
+            flashRemoteBtn(els.fetchAllBtn, 'success');
+          } else {
+            showToast?.(`全部 Fetch 完成：成功 ${okCount} 个，失败 ${failCount} 个`, 4000);
+            flashRemoteBtn(els.fetchAllBtn, 'error');
+          }
+        } catch (err) {
+          showToast?.(`批量 Fetch 失败：${parseErrorMessage(err)}`, 4000);
+          flashRemoteBtn(els.fetchAllBtn, 'error');
+        }
+      })
+    );
+
     els.rootSelect?.addEventListener('change', () => {
-      selectedRoot = els.rootSelect.value;
+      const val = els.rootSelect.value;
+      if (discoveredRepos.some((r) => r.path === val)) {
+        selectRepo(val);
+        return;
+      }
+      selectedRoot = val;
       statusData = null;
       statusError = null;
       selectedCommitHash = '';
@@ -1060,7 +1408,7 @@
       closeDiffView();
       renderHeader();
       renderEmptyOrWorkspace();
-      refreshStatus({ includeSubtab: true });
+      refreshStatus({ includeSubtab: true, scanRepos: true });
     });
 
     els.branchBtn?.addEventListener('click', () => {
@@ -1088,7 +1436,7 @@
     });
 
     els.initBtn?.addEventListener('click', async () => {
-      const root = currentRoot();
+      const root = currentWorkspaceRoot();
       if (!root) return;
       const ok = await showConfirm?.({
         title: '初始化 Git 仓库',
@@ -1102,7 +1450,7 @@
         try {
           await postJson('/api/git/init', { root });
           showToast?.('已初始化 Git 仓库');
-          await refreshStatus({ includeSubtab: true });
+          await refreshStatus({ includeSubtab: true, scanRepos: true });
           onWorkspaceMutated?.();
         } catch (err) {
           showToast?.(`初始化失败：${parseErrorMessage(err)}`);
@@ -1323,8 +1671,10 @@
             const res = await postJson('/api/git/commit', { root, message: msg, amend: false });
             els.commitMsg.value = '';
             els.amendCheck.checked = false;
+            commitDrafts.delete(root);
+            commitAmends.delete(root);
             showToast?.(`提交成功 ${res.hash || ''}`.trim());
-            await refreshStatus({ includeSubtab: true });
+            await refreshStatus({ includeSubtab: true, scanRepos: false });
           } catch (err) {
             showToast?.(`提交失败：${parseErrorMessage(err)}`);
           }
@@ -1337,8 +1687,10 @@
           const res = await postJson('/api/git/commit', { root, message: msg, amend });
           els.commitMsg.value = '';
           els.amendCheck.checked = false;
+          commitDrafts.delete(root);
+          commitAmends.delete(root);
           showToast?.(amend ? `已修订提交 ${res.hash || ''}`.trim() : `提交成功 ${res.hash || ''}`.trim());
-          await refreshStatus({ includeSubtab: true });
+          await refreshStatus({ includeSubtab: true, scanRepos: false });
         } catch (err) {
           showToast?.(`提交失败：${parseErrorMessage(err)}`);
         }
@@ -1346,7 +1698,11 @@
     }
 
     els.commitBtn?.addEventListener('click', handleCommit);
-    els.amendCheck?.addEventListener('change', updateCommitButton);
+    els.amendCheck?.addEventListener('change', () => {
+      saveCurrentDraft();
+      updateCommitButton();
+    });
+    els.commitMsg?.addEventListener('input', saveCurrentDraft);
     els.commitMsg?.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
@@ -1355,6 +1711,15 @@
     });
 
     // AI Helpers
+    function activeRepoPromptLabel() {
+      const meta = currentRepoMeta();
+      if (!meta || (discoveredRepos.length <= 1 && meta.relPath === '.')) {
+        return `当前 Git 仓库（分支 \`${statusData.branch}\`）`;
+      }
+      const pathNote = meta.relPath && meta.relPath !== '.' ? `，路径 \`${meta.relPath}\`` : '';
+      return `Git 仓库 \`${meta.displayName}\`（分支 \`${statusData.branch}\`${pathNote}）`;
+    }
+
     els.aiCommitBtn?.addEventListener('click', async () => {
       if (!statusData?.isRepo) return;
       const staged = statusData.staged || [];
@@ -1362,9 +1727,10 @@
       const list = staged.length ? staged : unstaged;
       const scope = staged.length ? '已暂存（staged）' : '工作区未暂存';
       const fileList = list.slice(0, 25).map((f) => `- [${f.status}] ${f.path}`).join('\n');
+      const repoLabel = activeRepoPromptLabel();
       const prompt = list.length
-        ? `请查看当前 Git 仓库（分支 \`${statusData.branch}\`）的${scope}变更，并帮我起草一条简洁规范的 Conventional Commit 提交说明：\n${fileList}`
-        : `当前 Git 仓库（分支 \`${statusData.branch}\`）暂无未提交变更，请帮我检查最近一次提交说明是否可以优化。`;
+        ? `请查看${repoLabel}的${scope}变更，并帮我起草一条简洁规范的 Conventional Commit 提交说明：\n${fileList}`
+        : `${repoLabel}暂无未提交变更，请帮我检查最近一次提交说明是否可以优化。`;
       await sendToAgent?.(prompt);
     });
 
@@ -1375,9 +1741,10 @@
         ...(statusData.staged || []).map((f) => `- [已暂存 ${f.status}] ${f.path}`),
         ...(statusData.unstaged || []).map((f) => `- [未暂存 ${f.status}] ${f.path}`),
       ];
+      const repoLabel = activeRepoPromptLabel();
       const prompt = files.length
-        ? `请对当前 Git 分支 \`${statusData.branch}\` 的以下变更做一次简明的代码审查（重点关注潜在 Bug、安全隐患与边界情况）：\n${files.slice(0, 30).join('\n')}`
-        : `请检查当前 Git 分支 \`${statusData.branch}\` 的最近几次提交，评估代码质量与潜在风险。`;
+        ? `请对${repoLabel}的以下变更做一次简明的代码审查（重点关注潜在 Bug、安全隐患与边界情况）：\n${files.slice(0, 30).join('\n')}`
+        : `请检查${repoLabel}的最近几次提交，评估代码质量与潜在风险。`;
       await sendToAgent?.(prompt);
     });
 
@@ -1399,7 +1766,7 @@
           await withBusy(async () => {
             try {
               await postJson('/api/git/stage', { root, all: true });
-              await refreshStatus({ includeSubtab: false });
+              await refreshStatus({ includeSubtab: false, scanRepos: false });
             } catch (err) {
               showToast?.(`暂存失败：${parseErrorMessage(err)}`);
             }
@@ -1408,7 +1775,7 @@
           await withBusy(async () => {
             try {
               await postJson('/api/git/unstage', { root, all: true });
-              await refreshStatus({ includeSubtab: false });
+              await refreshStatus({ includeSubtab: false, scanRepos: false });
             } catch (err) {
               showToast?.(`取消暂存失败：${parseErrorMessage(err)}`);
             }
@@ -1426,7 +1793,7 @@
             try {
               await postJson('/api/git/discard', { root, all: true });
               showToast?.('已放弃全部未暂存更改');
-              await refreshStatus({ includeSubtab: false });
+              await refreshStatus({ includeSubtab: false, scanRepos: false });
               onWorkspaceMutated?.();
             } catch (err) {
               showToast?.(`放弃更改失败：${parseErrorMessage(err)}`);
@@ -1453,7 +1820,7 @@
           await withBusy(async () => {
             try {
               await postJson('/api/git/stage', { root, paths: [relPath] });
-              await refreshStatus({ includeSubtab: false });
+              await refreshStatus({ includeSubtab: false, scanRepos: false });
             } catch (err) {
               showToast?.(`暂存失败：${parseErrorMessage(err)}`);
             }
@@ -1462,7 +1829,7 @@
           await withBusy(async () => {
             try {
               await postJson('/api/git/unstage', { root, paths: [relPath] });
-              await refreshStatus({ includeSubtab: false });
+              await refreshStatus({ includeSubtab: false, scanRepos: false });
             } catch (err) {
               showToast?.(`取消暂存失败：${parseErrorMessage(err)}`);
             }
@@ -1481,7 +1848,7 @@
             try {
               await postJson('/api/git/discard', { root, paths: [relPath] });
               showToast?.(untracked ? `已删除 ${relPath}` : `已恢复 ${relPath}`);
-              await refreshStatus({ includeSubtab: false });
+              await refreshStatus({ includeSubtab: false, scanRepos: false });
               onWorkspaceMutated?.();
             } catch (err) {
               showToast?.(`操作失败：${parseErrorMessage(err)}`);
@@ -1723,7 +2090,7 @@
             root,
             paths: [targetPath],
           });
-          await refreshStatus({ includeSubtab: false });
+          await refreshStatus({ includeSubtab: false, scanRepos: false });
           openDiff({
             kind: wasStaged ? 'unstaged' : 'staged',
             path: targetPath,
@@ -1747,9 +2114,14 @@
     els.diffAskAiBtn?.addEventListener('click', async () => {
       if (!activeDiff?.path) return;
       const raw = String(activeDiff.data?.diff || '').slice(0, 6000);
+      const meta = currentRepoMeta();
+      const repoPrefix =
+        meta && (discoveredRepos.length > 1 || meta.relPath !== '.')
+          ? `仓库 \`${meta.displayName}\` 中`
+          : '';
       const header = activeDiff.commit
-        ? `提交 \`${activeDiff.commit.slice(0, 7)}\` 中的 \`${activeDiff.path}\``
-        : `文件 \`${activeDiff.path}\`（${activeDiff.kind === 'staged' ? '已暂存' : '工作区'}）`;
+        ? `${repoPrefix}提交 \`${activeDiff.commit.slice(0, 7)}\` 中的 \`${activeDiff.path}\``
+        : `${repoPrefix}文件 \`${activeDiff.path}\`（${activeDiff.kind === 'staged' ? '已暂存' : '工作区'}）`;
       const prompt = raw
         ? `请帮我分析以下 ${header} 的 Git Diff，指出潜在问题或优化建议：\n\`\`\`diff\n${raw}\n\`\`\``
         : `请帮我检查 ${header} 的变更情况。`;
@@ -1773,21 +2145,28 @@
       },
       onRootsChanged() {
         const prevRoot = selectedRoot;
-        syncRootSelector();
+        currentWorkspaceRoot();
         if (prevRoot !== selectedRoot) {
+          discoveredRepos = [];
+          selectedRepoPath = '';
           statusData = null;
           statusError = null;
         }
         selectedCommitHash = '';
         selectedCommitDetail = null;
         closeDiffView();
-        refreshStatus({ quiet: true, includeSubtab: visible });
+        renderReposBar();
+        refreshStatus({ quiet: true, includeSubtab: visible, scanRepos: true });
       },
       notifyFileChange() {
         if (fileChangeTimer) global.clearTimeout(fileChangeTimer);
         fileChangeTimer = global.setTimeout(() => {
           fileChangeTimer = null;
-          refreshStatus({ quiet: true, includeSubtab: visible && activeSubtab === 'changes' });
+          refreshStatus({
+            quiet: true,
+            includeSubtab: visible && activeSubtab === 'changes',
+            scanRepos: true,
+          });
         }, 500);
       },
       destroy() {
