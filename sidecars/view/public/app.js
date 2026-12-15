@@ -76,6 +76,8 @@
     searchQuery: '',
     expandedDirs: new Set(),
     dirCache: new Map(),
+    treeRenderSeq: 0,
+    treeReloadSeq: 0,
     watchRev: 0,
     activeFile: null,
     activeFileSig: '',
@@ -810,15 +812,23 @@
   })();
 
   // ---------- File Tree ----------
-  async function fetchDir(dirPath) {
-    if (!state.activeRoot) return [];
+  async function fetchDir(dirPath, { writeCache = true } = {}) {
+    const rootAtStart = state.activeRoot;
+    const showIgnoredAtStart = state.showIgnored;
+    if (!rootAtStart) return [];
     const data = await getJson(
-      `/api/workspace/tree?root=${encodeURIComponent(state.activeRoot)}&dir=${encodeURIComponent(
+      `/api/workspace/tree?root=${encodeURIComponent(rootAtStart)}&dir=${encodeURIComponent(
         dirPath
-      )}&showIgnored=${state.showIgnored ? '1' : '0'}`
+      )}&showIgnored=${showIgnoredAtStart ? '1' : '0'}`
     );
     const items = data.items || [];
-    state.dirCache.set(dirPath, items);
+    if (
+      writeCache &&
+      state.activeRoot === rootAtStart &&
+      state.showIgnored === showIgnoredAtStart
+    ) {
+      state.dirCache.set(dirPath, items);
+    }
     return items;
   }
 
@@ -1003,67 +1013,96 @@
     return row;
   }
 
-  function renderDirNodes(container, dirPath, depth) {
+  function renderDirNodes(container, dirPath, depth, visited = new Set()) {
+    const dirKey = pathKey(dirPath);
+    if (!dirKey || visited.has(dirKey)) return;
+    visited.add(dirKey);
     const items = state.dirCache.get(dirPath) || [];
     for (const item of items) {
       container.appendChild(makeTreeRow(item, depth, false));
       if (item.isDir && state.expandedDirs.has(item.path)) {
-        renderDirNodes(container, item.path, depth + 1);
+        renderDirNodes(container, item.path, depth + 1, visited);
       }
     }
   }
 
   async function renderTree() {
+    const renderSeq = ++state.treeRenderSeq;
     const container = $('treeContainer');
-    container.innerHTML = '';
+    if (!container) return;
 
-    if (!state.activeRoot) {
+    const activeRoot = state.activeRoot;
+    const searchQuery = state.searchQuery;
+    const showIgnored = state.showIgnored;
+
+    if (!activeRoot) {
       $('treeRootMeta').textContent = '未检测到打开的工作区';
       container.innerHTML =
         '<div class="ws-tree-empty">当前对话未绑定工作区目录；有文件打开时将显示在上方标签栏。</div>';
       return;
     }
 
-    const rootObj = state.roots.find((r) => r.path === state.activeRoot);
-    $('treeRootMeta').textContent = `根目录: ${rootObj?.name || state.activeRoot}`;
-    $('treeRootMeta').title = state.activeRoot;
+    const rootObj = state.roots.find((r) => r.path === activeRoot);
+    $('treeRootMeta').textContent = `根目录: ${rootObj?.name || activeRoot}`;
+    $('treeRootMeta').title = activeRoot;
 
-    if (state.searchQuery) {
+    if (searchQuery) {
       try {
         const res = await getJson(
-          `/api/workspace/search?root=${encodeURIComponent(state.activeRoot)}&q=${encodeURIComponent(
-            state.searchQuery
-          )}&showIgnored=${state.showIgnored ? '1' : '0'}`
+          `/api/workspace/search?root=${encodeURIComponent(activeRoot)}&q=${encodeURIComponent(
+            searchQuery
+          )}&showIgnored=${showIgnored ? '1' : '0'}`
         );
+        if (
+          renderSeq !== state.treeRenderSeq ||
+          activeRoot !== state.activeRoot ||
+          searchQuery !== state.searchQuery ||
+          showIgnored !== state.showIgnored
+        ) {
+          return;
+        }
         const items = res.items || [];
         if (!items.length) {
           container.innerHTML = '<div class="ws-tree-empty">没有匹配的文件</div>';
           return;
         }
+        const frag = document.createDocumentFragment();
         for (const item of items) {
-          container.appendChild(makeTreeRow(item, 0, true));
+          frag.appendChild(makeTreeRow(item, 0, true));
         }
         if (res.truncated) {
           const note = document.createElement('div');
           note.className = 'ws-tree-empty';
           note.textContent = `已显示前 ${items.length} 条匹配（共扫描 ${res.scanned} 项）`;
-          container.appendChild(note);
+          frag.appendChild(note);
         }
+        container.replaceChildren(frag);
       } catch (err) {
+        if (renderSeq !== state.treeRenderSeq) return;
         container.innerHTML = `<div class="ws-tree-empty">搜索失败: ${err.message}</div>`;
       }
       return;
     }
 
-    if (!state.dirCache.has(state.activeRoot)) {
-      await fetchDir(state.activeRoot);
+    if (!state.dirCache.has(activeRoot)) {
+      await fetchDir(activeRoot);
     }
-    const rootItems = state.dirCache.get(state.activeRoot) || [];
+    if (
+      renderSeq !== state.treeRenderSeq ||
+      activeRoot !== state.activeRoot ||
+      state.searchQuery ||
+      showIgnored !== state.showIgnored
+    ) {
+      return;
+    }
+    const rootItems = state.dirCache.get(activeRoot) || [];
     if (!rootItems.length) {
       container.innerHTML = '<div class="ws-tree-empty">目录为空</div>';
       return;
     }
-    renderDirNodes(container, state.activeRoot, 0);
+    const frag = document.createDocumentFragment();
+    renderDirNodes(frag, activeRoot, 0);
+    container.replaceChildren(frag);
     renderWelcomeRecents(rootItems);
   }
 
@@ -1092,16 +1131,54 @@
   }
 
   async function reloadExpandedDirs() {
-    if (!state.activeRoot) return;
-    const dirs = [state.activeRoot, ...Array.from(state.expandedDirs)];
-    state.dirCache.clear();
+    const rootAtStart = state.activeRoot;
+    const showIgnoredAtStart = state.showIgnored;
+    if (!rootAtStart) return;
+    const reloadSeq = ++state.treeReloadSeq;
+    const dirs = [rootAtStart, ...Array.from(state.expandedDirs)];
+    const nextCache = new Map();
+    const failedDirs = [];
     for (const d of dirs) {
       try {
-        await fetchDir(d);
+        const items = await fetchDir(d, { writeCache: false });
+        if (
+          reloadSeq !== state.treeReloadSeq ||
+          state.activeRoot !== rootAtStart ||
+          state.showIgnored !== showIgnoredAtStart
+        ) {
+          return;
+        }
+        nextCache.set(d, items);
       } catch {
-        state.expandedDirs.delete(d);
+        if (
+          reloadSeq !== state.treeReloadSeq ||
+          state.activeRoot !== rootAtStart ||
+          state.showIgnored !== showIgnoredAtStart
+        ) {
+          return;
+        }
+        if (d !== rootAtStart) {
+          failedDirs.push(d);
+        }
       }
     }
+    if (
+      reloadSeq !== state.treeReloadSeq ||
+      state.activeRoot !== rootAtStart ||
+      state.showIgnored !== showIgnoredAtStart
+    ) {
+      return;
+    }
+    for (const d of failedDirs) {
+      state.expandedDirs.delete(d);
+    }
+    // 保留并发刷新期间用户新展开且已拉取的目录缓存
+    for (const d of state.expandedDirs) {
+      if (!nextCache.has(d) && state.dirCache.has(d)) {
+        nextCache.set(d, state.dirCache.get(d));
+      }
+    }
+    state.dirCache = nextCache;
     await renderTree();
   }
 
@@ -4117,7 +4194,13 @@
         state.activeRoot = nextPrimaryRoot;
         state.expandedDirs.clear();
         state.dirCache.clear();
+        state.treeReloadSeq += 1;
+        state.treeRenderSeq += 1;
         state.watchRev = 0;
+        const treeEl = $('treeContainer');
+        if (treeEl && prevRoot && pathKey(prevRoot) !== pathKey(nextPrimaryRoot)) {
+          treeEl.innerHTML = '';
+        }
         // 切换到新项目后清理属于旧项目的已打开标签，避免点旧标签触发 403
         if (prevRoot && nextPrimaryRoot && pathKey(prevRoot) !== pathKey(nextPrimaryRoot)) {
           const prevPrefix = `${stripTrailingSlashes(pathKey(prevRoot))}/`;
@@ -4141,7 +4224,9 @@
       }
 
       await reloadExpandedDirs();
+      if (regSeq !== state.workspaceRegSeq) return;
       await pollProducedDocs();
+      if (regSeq !== state.workspaceRegSeq) return;
       gitCtrl?.onRootsChanged?.();
     } catch (err) {
       if (regSeq === state.workspaceRegSeq) {
