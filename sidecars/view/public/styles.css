@@ -597,15 +597,6 @@ input::placeholder, textarea::placeholder {
   opacity: 0.9;
 }
 
-.ws-doc-pill.is-new::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ws-success);
-  flex-shrink: 0;
-}
-
 .ws-doc-pill-name {
   overflow: hidden;
   text-overflow: ellipsis;

@@ -609,6 +609,7 @@ export function createStudioServer({
         installMode: upd.installMode,
         bootId,
         appDataDir,
+        conversationId: effectiveConvId(),
         converters: caps,
         roots: security.getRoots(),
         generation: security.getGeneration(),
@@ -2042,6 +2043,11 @@ async function runSelfTests() {
     assert.ok(homeHtml.includes('/preload.js'), 'index.html must include /preload.js');
     assert.ok(homeHtml.includes('id="wsVendorBanner"'), 'index.html must include #wsVendorBanner');
     assert.ok(homeHtml.includes('id="wsVendorReloadBtn"'), 'index.html must include #wsVendorReloadBtn');
+    assert.ok(!homeHtml.includes('id="producedFilterBtn"'), 'index.html must not include #producedFilterBtn');
+    const rAppJs = await fetch(`${base}/app.js`);
+    assert.equal(rAppJs.status, 200);
+    const appJsSource = await rAppJs.text();
+    assert.ok(!appJsSource.includes('/api/doc/produced'), 'app.js must not poll /api/doc/produced');
     const imageScript = homeHtml.indexOf('<script src="/previewers/image-viewer.js"></script>');
     const appScript = homeHtml.indexOf('<script src="/app.js"></script>');
     assert.ok(imageScript >= 0 && imageScript < appScript, 'image previewer must load before app.js');
@@ -2451,6 +2457,8 @@ async function runSelfTests() {
     assert.equal(rHealth.status, 200);
     const healthJson = await rHealth.json();
     assert.equal(healthJson.success, true);
+    assert.equal(typeof healthJson.conversationId, 'string', '/api/health must include conversationId');
+    assert.equal(healthJson.conversationId, convId, '/api/health must report host-bound conversationId');
     assert.equal(healthJson.vendorReady, true, 'Healthy studio must report vendorReady=true');
     assert.equal(healthJson.missingVendorCount, 0, 'Healthy studio must report 0 missing vendors');
     assert.deepEqual(healthJson.missingVendorAssets, [], 'Healthy studio must report empty missingVendorAssets');
